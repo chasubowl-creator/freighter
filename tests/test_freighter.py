@@ -2355,8 +2355,9 @@ class CopiedPlugins(TempDirCase):
                                              [str(src), str(self.tmp / "VSTPlugins" / "a.vst3")]],
                                    "remove": [[str(there), "not its checksum"]]}))
         with self.env([root]):
-            copied, removed = rm.plugin_folders_job(job)
+            copied, removed, failed = rm.plugin_folders_job(job)
         self.assertEqual((copied, removed), (2, 0), "a folder named like a plugin folder counts too")
+        self.assertEqual(failed, 2, "the refused copy and the changed file count as not done; the installed one doesn't")
         self.assertEqual(there.read_bytes(), b"installed")
         self.assertFalse((self.tmp / "elsewhere").exists())
 
@@ -2538,6 +2539,74 @@ class VirusScanner(unittest.TestCase):
         r = rs.scan_files([folder])
         self.assertEqual(r["scanner"], "Microsoft Defender")
         self.assertTrue(any("EICAR" in t for t in r["hits"].values()), r)
+
+
+class PermissionCheck(TempDirCase):
+    """Issue #86: `freighter selftest --permission` checks Windows' permission prompt for Program Files for real,
+    and the administrator step's exit code says whether every copy and removal worked."""
+
+    def plan(self, job):
+        f = self.tmp / f"job-{len(list(self.tmp.glob('job-*.json')))}.json"
+        f.write_text(json.dumps(job))
+        return str(f)
+
+    def test_the_administrator_step_says_when_something_didnt_work(self):
+        src = write(self.tmp / "staged" / "a.vst3", b"a")
+        good = self.plan({"files": [[str(src), str(self.tmp / "VST3" / "a.vst3")]]})
+        bad = self.plan({"files": [[str(src), str(self.tmp / "elsewhere" / "b.vst3")]]})
+        with quiet():
+            self.assertEqual(rm.cmd_plugin_folders(argparse.Namespace(plan=good)), 0)
+            self.assertEqual(rm.cmd_plugin_folders(argparse.Namespace(plan=bad)), 1)
+
+    def check(self, run_as_admin):
+        common = self.tmp / "Common Files"
+        out = io.StringIO()
+        with mock.patch.object(rm, "THIS_OS", "windows"), mock.patch.dict(os.environ, {"CommonProgramFiles": str(common)}), \
+                mock.patch.object(rm, "run_as_admin", run_as_admin), contextlib.redirect_stdout(out):
+            code = rm.cmd_selftest(argparse.Namespace(program_files=False, permission=True))
+        return code, out.getvalue(), common
+
+    def test_a_yes_puts_a_file_in_program_files_and_takes_it_out(self):
+        seen = []
+
+        def as_administrator(argv, verb="runas"):   # the real job, in this process instead of an elevated one
+            job = json.loads(Path(argv[-1]).read_text())
+            seen.append((verb, argv[-2], len(job["files"]), len(job["remove"])))
+            return rm.cmd_plugin_folders(argparse.Namespace(plan=argv[-1]))
+        code, text, common = self.check(as_administrator)
+        self.assertEqual(code, 0, text)
+        self.assertEqual(seen, [("runas", "plugin-folders", 1, 1)], "one prompt: copy and removal in the same run")
+        self.assertIn("Permission check passed.", text)
+        self.assertFalse((common / "Freighter Selftest").exists(), "nothing is left in Program Files")
+
+    def test_a_no_changes_nothing_and_says_how_to_finish(self):
+        code, text, common = self.check(lambda argv, verb="runas": None)
+        self.assertEqual(code, 2)
+        self.assertIn("you chose No", text)
+        self.assertFalse((common / "Freighter Selftest").exists())
+
+    def test_a_failed_administrator_step_is_reported(self):
+        code, text, _ = self.check(lambda argv, verb="runas": 1)
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL  the administrator step ended with code 1", text)
+
+    def test_a_mac_doesnt_need_it(self):
+        out = io.StringIO()
+        with mock.patch.object(rm, "THIS_OS", "mac"), contextlib.redirect_stdout(out):
+            self.assertEqual(rm.cmd_selftest(argparse.Namespace(program_files=False, permission=True)), 0)
+        self.assertIn("Windows only", out.getvalue())
+
+    @unittest.skipUnless(os.name == "nt", "Windows' own calls")
+    def test_the_windows_calls_start_wait_and_return_the_exit_code(self):
+        """The same calls as the real prompt, with the verb that doesn't ask, so they run on every Windows build."""
+        self.assertEqual(rm.run_as_admin([os.environ.get("ComSpec", "cmd.exe"), "/c", "exit 3"], verb="open"), 3)
+        src = write(self.tmp / "staged" / "a.vst3", b"a")
+        dst = self.tmp / "VST3" / "a.vst3"
+        plan = self.plan({"files": [[str(src), str(dst)]]})
+        self.assertEqual(rm.run_as_admin(rm.self_command("plugin-folders", plan), verb="open"), 0)
+        self.assertEqual(dst.read_bytes(), b"a", "the separate Freighter did the copy")
+        plan = self.plan({"files": [[str(src), str(self.tmp / "elsewhere" / "a.vst3")]]})
+        self.assertEqual(rm.run_as_admin(rm.self_command("plugin-folders", plan), verb="open"), 1)
 
 
 class SelfTest(unittest.TestCase):

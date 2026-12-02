@@ -551,7 +551,7 @@ def job_repair(job):
 
 def job_selftest(job):
     """Check this copy of Freighter works (#85): the self-check every build runs, from the app."""
-    code = rm.cmd_selftest(argparse.Namespace(program_files=False))
+    code = rm.cmd_selftest(argparse.Namespace(program_files=False, permission=False))
     with job.lock:
         lines = [l.strip() for l in job.lines if l.startswith(("ok", "FAIL")) or "virus scan:" in l]
     return {"passed": code == 0, "lines": lines[-40:]}

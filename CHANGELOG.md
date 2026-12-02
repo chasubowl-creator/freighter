@@ -136,6 +136,10 @@ The first version with a number. Everything that exists so far:
   puts a plugin into Program Files and back out, and times a Microsoft Defender scan.
 - **The self-check, one keypress away** (issue #85): **t** in the menu, or **Check this copy works** at the
   bottom of the app's home screen, runs the same self-check (about a minute) and shows each check.
+- **`freighter selftest --permission`** (issue #86): checks, for real, the Windows permission prompt a move uses
+  to put plugins into Program Files. Windows asks once; Freighter puts one tiny file in Program Files and takes
+  it out again. The administrator step now reports when a copy or removal didn't work, and every Windows build
+  runs the same Windows calls.
 - **First-run steps** (issue #39): every download has a `START HERE.txt` (unzip, get past "Windows protected your
   PC" or macOS's first-run block, open the menu or the app), and the README has the same steps plus what Freighter
   touches and what it never does.

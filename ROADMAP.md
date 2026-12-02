@@ -70,6 +70,7 @@ Tick the box here when the issue closes.
 *about 1 week, mostly you.* Run Freighter on real Windows and Mac setups, including a full move, and fix what turns up.
 
 - [x] Tidy the tester docs (#21) · S · Claude
+- [x] Check Windows' permission prompt for Program Files for real (#86) · S · Claude
 - [ ] Run the Windows test on your current PC (#22) · M · You
 - [ ] Fix whatever the Windows test turns up (#23) · M · Claude
 - [ ] Do one real move: Windows PC → drive → Mac (#24) · M · You

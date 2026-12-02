@@ -4117,9 +4117,10 @@ def plugin_destination(manifest, it, rehearsal_root, staging):
     return staging, final, "admin" if THIS_OS == "windows" else "waiting", places
 
 
-def run_as_admin(argv):
+def run_as_admin(argv, verb="runas"):
     """Windows: run argv as an administrator once the person says yes to Windows' prompt (User Account
-    Control), and wait for it. Returns its exit code, or None when it didn't run (they said no)."""
+    Control), and wait for it. Returns its exit code, or None when it didn't run (they said no). verb "open"
+    runs it the same way without asking, which is how the tests check these calls on Windows."""
     import ctypes
     from ctypes import wintypes
 
@@ -4130,7 +4131,7 @@ def run_as_admin(argv):
                     ("lpIDList", ctypes.c_void_p), ("lpClass", wintypes.LPCWSTR), ("hkeyClass", wintypes.HKEY),
                     ("dwHotKey", wintypes.DWORD), ("hIconOrMonitor", wintypes.HANDLE), ("hProcess", wintypes.HANDLE)]
     info = ShellExecuteInfo(cbSize=ctypes.sizeof(ShellExecuteInfo), fMask=0x40,   # SEE_MASK_NOCLOSEPROCESS
-                            lpVerb="runas", lpFile=argv[0], lpParameters=subprocess.list2cmdline(argv[1:]), nShow=0)
+                            lpVerb=verb, lpFile=argv[0], lpParameters=subprocess.list2cmdline(argv[1:]), nShow=0)
     if not ctypes.windll.shell32.ShellExecuteExW(ctypes.byref(info)) or not info.hProcess:
         return None
     k32 = ctypes.windll.kernel32
@@ -4151,24 +4152,32 @@ def self_command(*args):
     return [sys.executable, str(Path(__file__).resolve()), *args]
 
 
-def as_admin(job, folder):
+def admin_job(job, folder):
     """Do a plugin-folder job as an administrator (Windows asks first): job is {"files": [[src, dst], ...]}
-    to copy and/or {"remove": [[path, sha256], ...], "folders": [...]} to undo. Returns True if it ran."""
+    to copy and/or {"remove": [[path, sha256], ...], "folders": [...]} to undo. Returns the job's exit code
+    (0 when every copy and removal worked), or None when it didn't run (they said no)."""
     plan = Path(folder) / "plugin-folders-job.json"
     plan.write_text(json.dumps(job), encoding="utf-8")
     try:
-        return run_as_admin(self_command("plugin-folders", str(plan))) is not None
-    except Exception:   # no Windows prompt available: the files simply stay where they are
-        return False
+        return run_as_admin(self_command("plugin-folders", str(plan)))
     finally:
         plan.unlink(missing_ok=True)
+
+
+def as_admin(job, folder):
+    """admin_job for a move: True if it ran. Each file is checked afterwards, so the exit code isn't needed."""
+    try:
+        return admin_job(job, folder) is not None
+    except Exception:   # no Windows prompt available: the files simply stay where they are
+        return False
 
 
 def plugin_folders_job(plan_path):
     """What `freighter plugin-folders` does, as an administrator (issue #80): copy plugins into plugin folders,
     never over a file that's already there, or remove the ones an unpack put there (only if unchanged since).
     It only touches plugin folders (by place or by name, like C:\\VSTPlugins) and Program Files.
-    Returns (copied, removed)."""
+    Returns (copied, removed, failed): failed counts copies and removals that didn't work or weren't allowed
+    (a file that's already there is left alone on purpose, and isn't a failure)."""
     job = json.loads(Path(plan_path).read_text(encoding="utf-8"))
     fold = THIS_OS == "windows"
     allowed = [norm(str(r), fold) for r in plugin_roots()] + \
@@ -4176,34 +4185,77 @@ def plugin_folders_job(plan_path):
          if os.environ.get(v)]
     ok = lambda p: any(norm(p, fold).startswith(a + "/") for a in allowed if a) or \
         any(part.lower() in FORMAT_FOLDERS for part in Path(p).parts[:-1])   # e.g. C:\VSTPlugins
-    copied = removed = 0
+    copied = removed = failed = 0
     for src, dst in job.get("files", []):
-        if ok(dst) and not os.path.exists(long_path(dst)):
+        if not ok(dst):
+            failed += 1
+        elif not os.path.exists(long_path(dst)):
             try:
                 copy_and_hash(src, dst)
                 copied += 1
             except OSError:
-                pass
+                failed += 1
     for path, sha in job.get("remove", []):
         try:
             if ok(path) and hash_file(path) == sha:
                 os.remove(long_path(path))
                 removed += 1
+            else:
+                failed += 1
         except OSError:
-            pass
+            failed += 1
     for d in sorted(job.get("folders", []), key=len, reverse=True):
         if ok(d):
             try:
                 os.rmdir(long_path(d))
             except OSError:
                 pass
-    return copied, removed
+    return copied, removed, failed
 
 
 def cmd_plugin_folders(args):
-    copied, removed = plugin_folders_job(args.plan)
-    print(f"Copied {copied} plugin files, removed {removed}.")
-    return 0
+    copied, removed, failed = plugin_folders_job(args.plan)
+    print(f"Copied {copied} plugin files, removed {removed}" + (f", {failed} didn't work." if failed else "."))
+    return 1 if failed else 0
+
+
+def permission_check():
+    """`freighter selftest --permission` (issue #86): the Windows prompt a real move uses to put plugins into
+    Program Files, checked for real. Windows asks once; then, as an administrator, Freighter copies one tiny
+    file into Program Files\\Common Files\\Freighter Selftest and takes it out again, in the same run."""
+    if THIS_OS != "windows":
+        print("This check is for Windows only. A Mac never needs it: copied plugins go into your own "
+              "Library/Audio/Plug-Ins folder, which needs no permission.")
+        return 0
+    import tempfile
+    folder = Path(os.environ.get("CommonProgramFiles") or r"C:\Program Files\Common Files") / "Freighter Selftest"
+    target = folder / f"check-{os.urandom(4).hex()}.txt"
+    work = Path(tempfile.mkdtemp(prefix="freighter-permission-"))
+    try:
+        src = work / "check.txt"
+        src.write_bytes(b"Freighter's permission check. Safe to delete.\r\n")
+        made = not folder.exists()
+        print("Windows asks for permission now: choose Yes. (Freighter puts one tiny file in Program Files and "
+              "takes it out again.)", flush=True)
+        code = admin_job({"files": [[str(src), str(target)]], "remove": [[str(target), hash_file(src)]],
+                          "folders": [str(folder)] if made else []}, work)
+    except Exception as e:
+        code = f"{e.__class__.__name__}: {e}"
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    left = target.exists()
+    if code is None:
+        print("\nNothing happened: you chose No, or Windows couldn't ask. Run it again and choose Yes to finish "
+              "the check.")
+        return 2
+    if code == 0 and not left:
+        print(f"\nok    Windows asked once, and Freighter put a file in {folder} and took it out again.")
+        print("Permission check passed.")
+        return 0
+    print(f"\nFAIL  the administrator step " + (f"stopped: {code}" if isinstance(code, str) else f"ended with code {code}")
+          + (f"; {target} is still there" if left else ""))
+    print("Permission check FAILED. Please report it (menu option r), with this window's text.")
+    return 1
 
 
 def old_computer_plugins():
@@ -4694,7 +4746,10 @@ def cmd_selftest(args):
     """Check this copy of Freighter works as built (issue #83): its bundled photo and fonts load, the app page
     renders, and a small move with a plugin works end to end in a stand-in home (pack, unpack, repair, undo).
     --program-files also puts a plugin into Program Files for real (the Windows build check, which runs as an
-    administrator). The real home folder is never touched."""
+    administrator). --permission checks Windows' permission prompt instead (see permission_check). The real
+    home folder is never touched."""
+    if getattr(args, "permission", False):
+        return permission_check()
     import gzip as gz
     import tempfile
     from urllib.request import urlopen
@@ -4866,7 +4921,7 @@ def interactive_menu():
             return 0
         try:
             if choice == "t":   # the same self-check every build runs (#85)
-                cmd_selftest(argparse.Namespace(program_files=False))
+                cmd_selftest(argparse.Namespace(program_files=False, permission=False))
             elif choice == "u":
                 cmd_check_update(None)
             elif choice == "r":
@@ -5044,6 +5099,8 @@ def main():
     s = sub.add_parser("selftest", help="check this copy of Freighter works (its build runs this)")
     s.add_argument("--program-files", action="store_true",
                    help="Windows, as administrator: also put a test plugin into Program Files and take it out again")
+    s.add_argument("--permission", action="store_true",
+                   help="Windows: check the permission prompt a move uses for Program Files (Windows asks once)")
     s.set_defaults(fn=cmd_selftest)
 
     s = sub.add_parser("check-update", help="ask GitHub whether a newer Freighter is out")

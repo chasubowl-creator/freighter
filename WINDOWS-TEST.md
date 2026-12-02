@@ -91,6 +91,19 @@ with the little courier waiting on the hill (he carries crates while Freighter w
 
 Close the tab and the window when you're done. Screenshots of anything confusing or ugly are very welcome.
 
+## Optional: check Windows' permission prompt (2 min)
+
+On a real move, plugins that lived in Program Files go back there, and Windows asks for permission once. A
+rehearsal never asks, so this checks that step on its own:
+
+1. In the freighter-windows folder, click the address bar, type `cmd` and press Enter.
+2. Type `freighter.exe selftest --permission` and press Enter.
+3. Windows asks whether to allow Freighter to make changes to your device. Choose **Yes**.
+4. It should end with **Permission check passed.** Freighter put one tiny file in
+   `C:\Program Files\Common Files\Freighter Selftest` and took it out again. Nothing else changes.
+
+Take a photo of the window, whatever it says.
+
 ## Step 6: Send the results back
 
 Send these back (Google Drive or email both work). The window shows where each one was saved:

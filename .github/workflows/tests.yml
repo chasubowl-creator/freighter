@@ -93,6 +93,14 @@ jobs:
         shell: bash
         run: |
           if [ "${{ matrix.name }}" = "windows" ]; then ./dist/freighter selftest --program-files; else ./dist/freighter selftest; fi
+      # Windows' permission step for Program Files (issue #86), the same calls a real move makes. The runner is an
+      # administrator, so Windows doesn't ask here; on a PC it asks once. If it ever waited for an answer, the
+      # time limit stops it.
+      - name: Windows' permission step, for real
+        if: matrix.name == 'windows'
+        timeout-minutes: 2
+        shell: bash
+        run: ./dist/freighter selftest --permission
       - name: Add the first-run steps, Windows test guide, license and changelog
         shell: bash
         run: cp "START HERE.txt" WINDOWS-TEST.md LICENSE CHANGELOG.md dist/
