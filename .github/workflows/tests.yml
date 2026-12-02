@@ -87,8 +87,8 @@ jobs:
         run: |
           "$PROGRAMFILES/Windows Defender/MpCmdRun.exe" -SignatureUpdate || echo "Couldn't update the signatures; scanning with the ones the runner has."
           python - dist/freighter.exe dist/manifest.exe dist/crate.exe <<'EOF'
-          import sys, manifest as rs
-          files = sys.argv[1:]
+          import os, sys, manifest as rs
+          files = [os.path.abspath(f) for f in sys.argv[1:]]   # Defender's command line needs full paths
           r = rs.scan_files(files)
           for f in files:
               print(f"{f}: {r['hits'].get(f) or ('not scanned' if f in r['errors'] else 'no threats found')}")
