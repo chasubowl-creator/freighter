@@ -1451,6 +1451,15 @@ class Menu(TempDirCase):
         with quiet(), mock.patch("builtins.input", closed):
             self.assertEqual(rm.interactive_menu(), 0)
 
+    def test_t_runs_the_self_check(self):
+        """Issue #85: the self-check is one keypress away, without the command line."""
+        seen = []
+        answers = iter(["t", "", "q"])
+        with as_home(self.tmp), quiet(), mock.patch("builtins.input", lambda *_: next(answers)), \
+                mock.patch.object(rm, "cmd_selftest", lambda a: seen.append(a.program_files) or 0):
+            rm.interactive_menu()
+        self.assertEqual(seen, [False], "t ran the self-check, without touching Program Files")
+
 
 class CrossOSMove(TempDirCase):
     """Issue #20: a bundle packed on Windows unpacks and repairs here, and so does one packed on a Mac.

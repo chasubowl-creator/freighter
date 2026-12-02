@@ -549,7 +549,15 @@ def job_repair(job):
     return dict(r, missing=r["missing"][:100], missing_count=len(r["missing"]))
 
 
-JOBS = {"move_list": job_move_list, "plugins": job_plugins, "pack": job_pack, "unpack": job_unpack,
+def job_selftest(job):
+    """Check this copy of Freighter works (#85): the self-check every build runs, from the app."""
+    code = rm.cmd_selftest(argparse.Namespace(program_files=False))
+    with job.lock:
+        lines = [l.strip() for l in job.lines if l.startswith(("ok", "FAIL")) or "virus scan:" in l]
+    return {"passed": code == 0, "lines": lines[-40:]}
+
+
+JOBS = {"selftest": job_selftest, "move_list": job_move_list, "plugins": job_plugins, "pack": job_pack, "unpack": job_unpack,
         "readiness": job_readiness, "repair": job_repair, "undo": job_undo,
         "rehearse": job_rehearse, "rehearse_cleanup": job_rehearse_cleanup, "verify": job_verify,
         "health": job_health,

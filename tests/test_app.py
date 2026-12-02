@@ -491,6 +491,49 @@ class ReportingAndUpdates(unittest.TestCase):
         self.assertFalse(r["newer"])
 
 
+class SelfCheckFromTheApp(unittest.TestCase):
+    """Issue #85: the home screen's "Check this copy works" runs the same self-check every build runs."""
+
+    def run_job(self, fake):
+        a = app.App()
+        real = sys.stdout
+        sys.stdout = a.router
+        try:
+            with mock.patch.object(rm, "cmd_selftest", fake):
+                job = a.start_job("selftest")
+                job.thread.join(30)
+        finally:
+            sys.stdout = real
+        return job
+
+    def test_a_pass_shows_the_checks(self):
+        def fake(args):
+            self.assertFalse(args.program_files)
+            print("== The look")
+            print("ok    the app page renders")
+            print("      virus scan: Windows Security took 3.0 s for one plugin")
+            print("Copying: 100%")
+            return 0
+        job = self.run_job(fake)
+        self.assertEqual(job.state, "done")
+        self.assertTrue(job.result["passed"])
+        self.assertEqual(job.result["lines"], ["ok    the app page renders",
+                                               "virus scan: Windows Security took 3.0 s for one plugin"])
+
+    def test_a_failure_says_so(self):
+        def fake(args):
+            print("FAIL  the app serves its fonts")
+            return 1
+        job = self.run_job(fake)
+        self.assertFalse(job.result["passed"])
+        self.assertEqual(job.result["lines"], ["FAIL  the app serves its fonts"])
+
+    def test_the_home_screen_offers_it(self):
+        page = app.PAGE
+        self.assertIn("Check this copy works", page)
+        self.assertIn('runJob("selftest"', page)
+
+
 class InstallerApps(unittest.TestCase):
     """Issue #79: the plugin checklist grouped by the app that installs them."""
 

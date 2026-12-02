@@ -438,7 +438,21 @@ function updateCheck() {
     b.disabled = false;
   };
   return el("p", {class: "muted small", style: "margin-top:36px"}, b, out,
-    el("span", {class: "muted"}, " · only contacts GitHub when you click"));
+    el("span", {class: "muted"}, " · only contacts GitHub when you click · "),
+    el("button", {class: "link", onclick: selfCheck}, "Check this copy works"));
+}
+
+/* The self-check every build runs, from the app (#85): about a minute, in a stand-in home. */
+function selfCheck() {
+  runJob("selftest", {}, [backTo(home), el("h1", {}, "Checking this copy of Freighter"),
+      el("p", {class: "sub"}, "Its photo and fonts, the app page, and a small move with a plugin in a stand-in folder. Your real files aren't touched.")],
+    (r) => show(backTo(home),
+      el("h1", {class: r.passed ? "okc" : "err"}, r.passed ? "This copy of Freighter works" : "Something isn't right"),
+      r.passed ? el("p", {class: "sub"}, "Every check passed.")
+        : note("bad", "Please report it", el("div", {class: "muted"}, "Use Report a problem at the top, and include the lines below.")),
+      el("div", {class: "log", style: "max-height:none;margin-top:16px"},
+        r.lines.map(l => el("div", {class: l.startsWith("FAIL") ? "err" : ""}, l))),
+      el("div", {class: "row actions"}, el("button", {onclick: home}, "Home"))));
 }
 
 /* Unpacks that can still be repaired or undone, and rehearsals still taking up space: they outlast the app. */

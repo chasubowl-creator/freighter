@@ -4587,6 +4587,7 @@ MENU = """
 
     9  Open the Freighter app in your web browser (new)
 
+    t  Check this copy of Freighter works (1 minute)
     u  Check for a newer Freighter     r  Report a problem
     q  Quit
 """
@@ -4860,11 +4861,13 @@ def interactive_menu():
     while True:
         print(MENU.format(version=version_label()))
         try:
-            choice = input("  Choose 1-9, u, r or q: ").strip().lower()
+            choice = input("  Choose 1-9, t, u, r or q: ").strip().lower()
         except EOFError:   # nothing more to read (input closed): same as quitting
             return 0
         try:
-            if choice == "u":
+            if choice == "t":   # the same self-check every build runs (#85)
+                cmd_selftest(argparse.Namespace(program_files=False))
+            elif choice == "u":
                 cmd_check_update(None)
             elif choice == "r":
                 import webbrowser
