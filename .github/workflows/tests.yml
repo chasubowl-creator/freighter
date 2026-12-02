@@ -77,6 +77,25 @@ jobs:
           ./dist/manifest --no-open --quick --out smoke-scan
           ./dist/crate preview tests --no-open --out smoke-crate
           printf 'q\n' | ./dist/freighter
+      # Windows Security scans our own built programs (issue #87), with the same scan Freighter uses on plugins.
+      # Programs packaged this way are sometimes flagged by mistake: a flag fails the build, so it's found here and
+      # never first by someone downloading Freighter. The signatures are updated first, as on a PC that's online.
+      - name: Windows Security scans the built programs
+        if: matrix.name == 'windows'
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          "$PROGRAMFILES/Windows Defender/MpCmdRun.exe" -SignatureUpdate || echo "Couldn't update the signatures; scanning with the ones the runner has."
+          python - dist/freighter.exe dist/manifest.exe dist/crate.exe <<'EOF'
+          import sys, manifest as rs
+          files = sys.argv[1:]
+          r = rs.scan_files(files)
+          for f in files:
+              print(f"{f}: {r['hits'].get(f) or ('not scanned' if f in r['errors'] else 'no threats found')}")
+          ok = r["scanner"] == "Microsoft Defender" and not r["hits"] and not r["errors"]
+          print("Windows Security found nothing." if ok else f"Windows Security problem: {r}")
+          sys.exit(0 if ok else 1)
+          EOF
       # The built program checks itself (issue #83): its bundled photo and fonts, the app page, and a small move
       # with a plugin. On Windows the runner is an administrator, so a plugin really goes into Program Files and
       # Microsoft Defender really scans it.

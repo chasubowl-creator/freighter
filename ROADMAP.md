@@ -125,6 +125,7 @@ Tick the box here when the issue closes.
 - [x] Release builds on version tags (GitHub Releases) (#36) · M · Claude
 - [x] Self-check of the built program, run by CI on Windows and Mac (#83) · S · Claude
 - [x] The self-check from the menu and the app (#85) · S · Claude
+- [x] Windows Security scans our own built programs in CI (#87) · S · Claude
 - [x] A Mac build that opens on every Mac (#37: Apple Silicon and Intel; notarizing needs an Apple account) · M · Claude
 - [ ] Free Windows code signing (SignPath Foundation) (#38) · M · You apply, Claude wires CI
 - [x] Download and first-run instructions (#39) · S · Claude
