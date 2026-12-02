@@ -296,9 +296,21 @@ def job_readiness(job):
         for pl in (info or {}).get("plugins", []):
             used.setdefault(plugin_key(pl["name"], pl.get("vendor")), set()).add(Path(path).name)
 
+    # Waves: one installed "WaveShell" provides every Waves plugin, so the shell files aren't plugins to list.
+    # Their card lists the Waves plugins your projects use instead (all of them install together in Waves Central).
+    shells_seen = set()
+
+    def shell_maker(name):
+        keys = rs.match_keys(name or "", "")
+        return next((m for m, shell in rm.SHELL_MAKERS.items() if any(k.startswith(shell) for k in keys)), None)
+
     entries = {}
 
     def add(name, vendor, fmt="", found=False, why=None):
+        maker = shell_maker(name)
+        if maker:
+            shells_seen.add(maker)
+            return None
         k = plugin_key(name, vendor)
         e = entries.setdefault(k, {"key": k, "name": name, "vendor": vendor or "", "formats": set(),
                                    "found": found, "why": why})
@@ -327,6 +339,11 @@ def job_readiness(job):
                 entries[k]["why"] = x["why"]
             else:
                 add(x["name"], x.get("vendor"), why=x["why"])
+    for info in projects.values():   # the plugins your projects use from a maker with a shell (Waves)
+        for pl in (info or {}).get("plugins", []):
+            b = pcat.brand_for(pl.get("vendor"))
+            if b and b["id"] in rm.SHELL_MAKERS:
+                add(pl["name"], pl.get("vendor"), found=not on_old and has(pl))
 
     brands, other = {}, []
     for e in entries.values():
@@ -343,6 +360,13 @@ def job_readiness(job):
             brands.setdefault(b["id"], dict(brand_card(b), plugins=[]))["plugins"].append(item)
         else:
             other.append(item)
+    for m in shells_seen:   # a shell but no project uses its plugins: one row for all of them
+        b = next((x for x in pcat.BRANDS if x["id"] == m), None)
+        if b and not brands.get(m, {}).get("plugins"):
+            brands.setdefault(m, dict(brand_card(b), plugins=[]))["plugins"].append(
+                {"key": f"{m}:all", "name": f"Your {b['name']} plugins", "type": None, "formats": [],
+                 "found": not on_old and has({"name": rm.SHELL_MAKERS[m], "vendor": b["name"]}), "why": None, "projects": [],
+                 "used_in": 0, "maker": "", "link": b["url"], "all": True})
     order = lambda items: sorted(items, key=lambda i: (i["found"], -i["used_in"], i["name"].lower()))
     cards = sorted(({**c, "plugins": order(c["plugins"])} for c in brands.values()),
                    key=lambda c: (-sum(i["used_in"] for i in c["plugins"] if not i["found"]),

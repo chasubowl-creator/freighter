@@ -1067,7 +1067,7 @@ function piRow(p, b) {
   const hue = TYPE_HUE[p.type];
   const meta = el("div", {class: "meta"},
     hue ? el("span", {class: "chip", style: `color:${hue};border-color:color-mix(in srgb,${hue} 40%,transparent)`}, p.type) : null,
-    el("span", {}, p.used_in ? `Used in ${plural(p.used_in, "project")}` : "Not in your projects"),
+    el("span", {}, p.all ? "Every plugin your licenses cover" : p.used_in ? `Used in ${plural(p.used_in, "project")}` : "Not in your projects"),
     !b.app && p.maker ? el("span", {}, p.maker) : null,
     p.found ? el("span", {class: "found"}, "Found on this computer") : null,
     p.why ? el("span", {class: "why"}, "Not copied, for safety: " + p.why) : null);
@@ -1076,7 +1076,7 @@ function piRow(p, b) {
     title: p.found ? "Found on this computer" : st === "done" ? "Untick" : "Tick it off once it's installed",
     onclick: () => piSet(p, st === "done" ? "todo" : "done")});
   const acts = el("div", {class: "pa"},
-    el("a", {href: p.link, target: "_blank", rel: "noopener noreferrer"}, (b.app ? "Product page" : "Maker's site") + " ↗"),
+    el("a", {href: p.link, target: "_blank", rel: "noopener noreferrer"}, (p.all ? b.app : b.app ? "Product page" : "Maker's site") + " ↗"),
     old ? null : st === "removed" ? el("button", {onclick: () => piSet(p, "todo")}, "Put back")
       : p.found ? null : el("button", {title: "Take it off this list", onclick: () => piSet(p, "removed")}, "Not needed"));
   return el("div", {class: "prow" + (st === "done" ? " done" : "") + (st === "removed" ? " gone" : "")},

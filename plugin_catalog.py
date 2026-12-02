@@ -29,7 +29,8 @@ BRANDS = [
     {"id": "waves", "name": "Waves", "match": ["waves audio", "waves"], "color": "#3ec1d3",
      "app": "Waves Central", "url": "https://www.waves.com/downloads/central",
      "search": "https://www.waves.com/search?q={q}",
-     "tip": "Your licenses are in your Waves account: activate them on this computer in Waves Central.",
+     "tip": "All your Waves plugins install together: sign in to Waves Central, and it installs every plugin your "
+            "licenses cover and activates them on this computer.",
      "plugins": {"CLA-76": "Mixing", "CLA-2A": "Mixing", "SSL G-Master Buss Compressor": "Mixing", "H-Delay": "Delay",
                  "H-Reverb": "Reverb", "Renaissance Vox": "Vocal", "L2 Ultramaximizer": "Mastering",
                  "Waves Tune": "Vocal", "OVox": "Vocal", "Abbey Road Chambers": "Reverb", "RVox": "Vocal",

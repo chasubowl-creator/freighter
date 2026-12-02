@@ -140,6 +140,8 @@ The first version with a number. Everything that exists so far:
   to put plugins into Program Files. Windows asks once; Freighter puts one tiny file in Program Files and takes
   it out again. The administrator step now reports when a copy or removal didn't work, and every Windows build
   runs the same Windows calls.
+- **Waves on Plugins to install** (issue #88): the WaveShell files aren't listed as plugins any more. The Waves card
+  lists the Waves plugins your projects use, and says they all install together in Waves Central.
 - **First-run steps** (issue #39): every download has a `START HERE.txt` (unzip, get past "Windows protected your
   PC" or macOS's first-run block, open the menu or the app), and the README has the same steps plus what Freighter
   touches and what it never does.

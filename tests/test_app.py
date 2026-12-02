@@ -648,6 +648,63 @@ class PluginsToInstall(unittest.TestCase):
         self.assertEqual(app.pcat.brand_for("Native-instruments")["id"], "native-instruments")
 
 
+class WavesOnThePluginsPage(unittest.TestCase):
+    """Issue #88: a WaveShell file isn't a plugin to install. The Waves card lists the Waves plugins your projects
+    use, and says they all install together in Waves Central."""
+
+    def build(self, old_rows, installed, project_plugins, new_computer=True):
+        home = Path(tempfile.mkdtemp(prefix="freighter-waves-"))
+        self.addCleanup(shutil.rmtree, home, True)
+        landing = home / "Music" / "Freighter" / "OldPC"
+        landing.mkdir(parents=True)
+        if new_computer:
+            (landing / "pathmap.json").write_text('{"entries": []}')
+        (landing / "plugins-OldPC.csv").write_text("name,vendor,format,key\n" + "".join(
+            f"{n},{v},{f},\n" for n, v, f in old_rows))
+        song = {"daw": "FL Studio", "version": "", "native": [], "plugins": [dict(pl, format="VST3") for pl in project_plugins]}
+        with as_home(home), mock.patch.object(rm, "all_projects", lambda roots, racks=False: [Path("Song.flp")]), \
+                mock.patch.object(rm, "project_plugins", lambda p: song), \
+                mock.patch.object(app.rs, "scan", lambda extra: [dict(r) for r in installed]):
+            return app.job_readiness(None)
+
+    SHELLS = [("WaveShell1-VST3 15.5_x64", "Waves", "VST3"), ("WaveShell-VST 9.2_x64", "Waves", "VST2"),
+              ("Serum", "Xfer Records", "VST3")]
+
+    def names(self, r):
+        return [p["name"] for b in r["brands"] for p in b["plugins"]] + [p["name"] for p in r["other"]]
+
+    def test_the_shell_files_are_hidden_and_project_plugins_listed(self):
+        r = self.build(self.SHELLS, [], [{"name": "CLA-76 Stereo", "vendor": "Waves"},
+                                         {"name": "H-Delay Stereo", "vendor": "Waves Audio Ltd."}])
+        self.assertFalse([n for n in self.names(r) if "waveshell" in n.lower()], self.names(r))
+        waves = {b["id"]: b for b in r["brands"]}["waves"]
+        self.assertEqual(sorted(p["name"] for p in waves["plugins"]), ["CLA-76 Stereo", "H-Delay Stereo"])
+        self.assertTrue(all(p["used_in"] == 1 and not p["found"] for p in waves["plugins"]))
+        self.assertIn("install together", waves["tip"])
+        self.assertEqual(waves["app"], "Waves Central")
+
+    def test_once_waves_central_installed_them_theyre_found(self):
+        r = self.build(self.SHELLS, [{"name": "WaveShell1-VST3 15.5_x64", "vendor": "Waves", "key": "", "format": "VST3"}],
+                       [{"name": "CLA-76 Stereo", "vendor": "Waves"}])
+        waves = {b["id"]: b for b in r["brands"]}["waves"]
+        self.assertTrue(waves["plugins"][0]["found"])
+
+    def test_no_project_uses_waves_one_row_stands_for_all(self):
+        r = self.build(self.SHELLS, [], [{"name": "Serum", "vendor": "Xfer Records"}])
+        waves = {b["id"]: b for b in r["brands"]}["waves"]
+        self.assertEqual([p["name"] for p in waves["plugins"]], ["Your Waves plugins"])
+        self.assertEqual(waves["plugins"][0]["link"], "https://www.waves.com/downloads/central")
+        self.assertTrue(waves["plugins"][0]["all"], "shown as every plugin your licenses cover")
+
+    def test_the_old_computer_list_skips_the_shells_too(self):
+        installed = [{"name": n, "vendor": v, "format": f, "key": "", "path": f"/x/{n}"} for n, v, f in self.SHELLS]
+        with mock.patch.object(rm, "plugin_copy_reason", lambda row: "needs its installer"):
+            r = self.build([], installed, [{"name": "CLA-76 Stereo", "vendor": "Waves"}], new_computer=False)
+        self.assertEqual(r["mode"], "old")
+        self.assertFalse([n for n in self.names(r) if "waveshell" in n.lower()])
+        self.assertIn("CLA-76 Stereo", self.names(r))
+
+
 class ChecklistApi(unittest.TestCase):
     setUp, tearDown, request = Server.setUp, Server.tearDown, Server.request   # the server, without its tests
 
