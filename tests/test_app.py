@@ -423,6 +423,7 @@ class Server(unittest.TestCase):
         """Issue #30: the maker's own site when known (the longest matching name wins), otherwise a web search."""
         self.assertEqual(app.maker_link("Waves Audio Ltd."), "https://www.waves.com/")
         self.assertEqual(app.maker_link("Wavesfactory"), "https://www.wavesfactory.com/")
+        self.assertEqual(app.maker_link("Reveal Sound"), "https://www.reveal-sound.com/", "revealsound.com isn't theirs")
         self.assertEqual(app.maker_link("Xfer Records"), "https://xferrecords.com/")
         self.assertIsNone(app.maker_link("Somebody Unknown"))
         self.assertIsNone(app.maker_link(None))

@@ -199,7 +199,7 @@ MAKER_LINKS = {
     "vital audio": "https://vital.audio/", "spectrasonics": "https://www.spectrasonics.net/", "toontrack": "https://www.toontrack.com/",
     "universal audio": "https://www.uaudio.com/", "slate digital": "https://slatedigital.com/", "eastwest": "https://www.soundsonline.com/",
     "nicky romero": "https://kickstart-plugin.com/", "cableguys": "https://www.cableguys.com/", "xln audio": "https://www.xlnaudio.com/",
-    "lennardigital": "https://www.lennardigital.com/", "reveal sound": "https://revealsound.com/",
+    "lennardigital": "https://www.lennardigital.com/", "reveal sound": "https://www.reveal-sound.com/",
     "ableton": "https://www.ableton.com/", "eventide": "https://www.eventideaudio.com/",
     "newfangled audio": "https://www.newfangledaudio.com/", "softube": "https://www.softube.com/",
     "ik multimedia": "https://www.ikmultimedia.com/", "korg": "https://www.korg.com/", "roland": "https://www.roland.com/",
