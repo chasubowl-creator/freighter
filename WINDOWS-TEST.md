@@ -1,4 +1,4 @@
-# Testing Freighter on your Windows PC (about 20 minutes)
+# Testing Freighter on your Windows PC (about 25 minutes)
 
 Nothing here changes your music files. Freighter only **reads** them, and writes its reports and copies
 into `Music\Freighter` in your user folder, which you can delete at the end. No Python or other installs needed.
@@ -28,7 +28,17 @@ A window opens with a numbered menu.
 
 Before going on, **close FL Studio and Ableton** if they're open.
 
-## Step 3: Scan your plugins (2 min)
+## Step 3: Check this copy works (1 min)
+
+Type **t** and press Enter. Freighter checks itself: its photo and fonts, the app page, and a small practice move
+in a stand-in folder (your real files aren't touched). It should end with **Self-check passed.**
+
+If it says **Self-check FAILED**, take a photo of the window and send it, and stop there: the rest of the test
+would only find the same problem.
+
+Press Enter to go back to the menu.
+
+## Step 4: Scan your plugins (2 min)
 
 Type **1** and press Enter. Your plugin report opens in the browser. Check:
 - Are your main plugins listed?
@@ -37,7 +47,7 @@ Type **1** and press Enter. Your plugin report opens in the browser. Check:
 
 Press Enter to go back to the menu.
 
-## Step 4: See what a move would take (1 min)
+## Step 5: See what a move would take (1 min)
 
 Type **2** and press Enter. When it asks **Which projects?**, press Enter (all of them). It lists everything
 Freighter would move, with a **total** at the bottom.
@@ -58,9 +68,9 @@ Freighter would move, with a **total** at the bottom.
     they come back when you install the program on the new computer.
   Take a photo of these notes.
 
-## Step 5: Rehearse the move (5–20 min)
+## Step 6: Rehearse the move (5–20 min)
 
-The rehearsal needs **free space of about twice the total** from Step 4. To check, open File Explorer →
+The rehearsal needs **free space of about twice the total** from Step 5. To check, open File Explorer →
 **This PC** and look at the C: drive.
 
 Type **3** and press Enter, then press Enter again at **Which projects?** At the end it prints either:
@@ -75,7 +85,7 @@ inside the rehearsal, so Windows doesn't ask for permission and your real plugin
 **Rehearse first**, and under "Somewhere else" type the drive, for example `E:`. (Or use the command version
 below: `freighter.exe rehearse --to E:\`)
 
-**Optional, if the total is very big:** do Step 4 again and, at **Which projects?**, type a time range such as
+**Optional, if the total is very big:** do Step 5 again and, at **Which projects?**, type a time range such as
 `2024-03 to 2026-03`. Only the projects saved in that time come, with the whole kits they use (never a whole
 library). Note how much smaller the total gets.
 
@@ -83,11 +93,11 @@ library). Note how much smaller the total gets.
 
 Type **9** and press Enter. Freighter opens in your web browser: a `_freighter.exe` window over a photo of hills,
 with the little courier waiting on the hill (he carries crates while Freighter works). It only runs on your PC.
-- **Start packing** shows the same list as Step 4, with tick boxes. You don't need to pack anything.
+- **Start packing** shows the same list as Step 5, with tick boxes. You don't need to pack anything.
 - **Check my plugins** shows **Plugins for the new computer**: the plugins that won't come along, by brand.
   Open a few brands. Does each show the right app to install from (Native Access, Waves Central…), and are your
   plugins under the right brand? Plugins under **Other makers** are ones Freighter doesn't know the brand of.
-- **Rehearse first** runs the same rehearsal as Step 5, with a results page; you don't need to run it twice.
+- **Rehearse first** runs the same rehearsal as Step 6, with a results page; you don't need to run it twice.
 
 Close the tab and the window when you're done. Screenshots of anything confusing or ugly are very welcome.
 
@@ -104,16 +114,17 @@ rehearsal never asks, so this checks that step on its own:
 
 Take a photo of the window, whatever it says.
 
-## Step 6: Send the results back
+## Step 7: Send the results back
 
 Send these back (Google Drive or email both work). The window shows where each one was saved:
 - `rehearsal-report.txt`, in `C:\Users\<you>\Music\Freighter\Rehearsal` (or in `E:\Freighter Rehearsal` if you
   rehearsed onto another drive)
 - `plugins.csv`, in the `manifest-...` folder inside `C:\Users\<you>\Music\Freighter\Reports`
 - `freighter-crash.txt`, if Freighter saved one in `Music\Freighter`
+- the photo of the permission check, if you ran it
 - a photo of anything in the window that looks like an error
 
-## Step 7: Clean up
+## Step 8: Clean up
 
 Delete the **Rehearsal** folder in `Music\Freighter` (or `Freighter Rehearsal` on the other drive), or choose
 **Delete them** under "On this computer" on the app's home screen. Your real files were never changed.

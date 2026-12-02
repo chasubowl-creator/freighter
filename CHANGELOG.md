@@ -142,6 +142,7 @@ The first version with a number. Everything that exists so far:
   runs the same Windows calls.
 - **Waves on Plugins to install** (issue #88): the WaveShell files aren't listed as plugins any more. The Waves card
   lists the Waves plugins your projects use, and says they all install together in Waves Central.
+- **Plugin links checked again** (issue #89): Reveal Sound now links to its real site, reveal-sound.com.
 - **First-run steps** (issue #39): every download has a `START HERE.txt` (unzip, get past "Windows protected your
   PC" or macOS's first-run block, open the menu or the app), and the README has the same steps plus what Freighter
   touches and what it never does.

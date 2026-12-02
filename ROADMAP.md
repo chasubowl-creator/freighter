@@ -115,6 +115,7 @@ Tick the box here when the issue closes.
 - [x] Plugins to install: a checklist by brand, with where to get each one (#82) · M · Claude
 - [x] Fewer, bigger Defender scans for copied plugins (#84) · S · Claude
 - [x] Waves on Plugins to install: no WaveShell rows, the plugins your projects use (#88) · S · Claude
+- [x] Fresh link check of the plugin pages (#89) · S · Claude
 - [ ] Usability test with a non-technical producer (#35) · S · You
 
 **Done when:** A non-technical producer completes a move without help.
