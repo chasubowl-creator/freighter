@@ -143,9 +143,10 @@ The first version with a number. Everything that exists so far:
 - **Waves on Plugins to install** (issue #88): the WaveShell files aren't listed as plugins any more. The Waves card
   lists the Waves plugins your projects use, and says they all install together in Waves Central.
 - **Plugin links checked again** (issue #89): Reveal Sound now links to its real site, reveal-sound.com.
-- **A lighter look**: the app is now white and flat, with monospace type and bright color blocks, after Arturia's
-  site and plugins. Buttons are square with a black bar that grows when you point at one, each home card has its
-  own color, and a brand on Plugins to install fills with its color when you open it (+ and − instead of arrows).
+- **A lighter look**: the app keeps Freighter's dark title bar, blue buttons and bold headlines, around a light page of
+  flat, square blocks (an idea taken from Arturia's site and plugins). Buttons have a dark bar that grows when you
+  point at one; the home cards are cargo blue, _Manifest mint, lime and crate tan; and a brand on Plugins to install
+  fills with its color when you open it (+ and − instead of arrows).
 - **The courier flies home** (website): after his last drop on the top hill he opens a striped glider and swoops
   back down to the old PC. The canopy stays below the page's window at every size.
 - **First-run steps** (issue #39): every download has a `START HERE.txt` (unzip, get past "Windows protected your
