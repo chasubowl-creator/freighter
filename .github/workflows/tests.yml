@@ -11,8 +11,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
-        python: ["3.8", "3.12"]
+        # Python 3.8 on Mac runs on Intel: GitHub's Apple Silicon Macs ran short, and a tag's 3.8 job sat
+        # unassigned on four tries in a row, which held back test build 8.
+        include:
+          - {os: windows-latest, python: "3.8"}
+          - {os: windows-latest, python: "3.12"}
+          - {os: macos-15-intel, python: "3.8"}
+          - {os: macos-latest, python: "3.12"}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
