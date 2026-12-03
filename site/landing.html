@@ -498,6 +498,15 @@ footer nav a:hover{color:var(--ink)}
       }
     });
   }
+  // the glider he flies home on: a striped arc of a canopy, 24 x 9 art pixels
+  const CANOPY = ["#ff6a3d", "#ffd23f", "#2ff3e0", "#2ff3e0", "#ffd23f", "#ff6a3d"];
+  const GLIDER_ART = artCanvas(24, 9, () => {
+    for (let i = 0; i < 24; i++) {
+      const u = (i + 0.5) / 12 - 1, top = Math.round(3.4 * u * u);   // high in the middle, low at the tips
+      r(i, top, 1, 5, PAL.k);
+      if (i > 0 && i < 23) { r(i, top + 1, 1, 3, CANOPY[Math.floor(i / 4)]); r(i, top + 1, 1, 1, "rgba(255,255,255,.45)"); }
+    }
+  });
   const FRAMES = {};
   [0, 1].forEach(f => [true, false].forEach(c => [true, false].forEach(fl => [true, false].forEach(m => {
     FRAMES[[f, c, fl, m].join()] = courierArt(f, c, fl, m);
@@ -539,7 +548,7 @@ footer nav a:hover{color:var(--ink)}
     const underWin = sp => sp.p.y - 18 * sp.p.s < winBottom + 6 && sp.p.x + 10 * sp.p.s > winLeft && sp.p.x - 10 * sp.p.s < winRight;
     const okIdx = stops.findIndex(sp => sp.p.x < 4 || sp.p.x > W - 4 || sp.p.y - 18 * sp.p.s < 0 || underWin(sp));
     if (okIdx >= 0) stops = stops.slice(0, okIdx);
-    return { pts, arc, stops, underWin, short: okIdx >= 0 };
+    return { pts, arc, stops, underWin, short: okIdx >= 0, winBottom };
   }
 
   function at(a) {   // where the courier is at arc length a
@@ -600,6 +609,7 @@ footer nav a:hover{color:var(--ink)}
     if (!courier || route.stops.length < 2) return;
     const { x, c } = courier;
     x.clearRect(0, 0, W, Hc);
+    if (st.g) { drawGlider(x, c); return; }
     const p = at(st.a);
     c.style.zIndex = Z_SLOT[p.slot];
     const moving = st.phase === "carry" || st.phase === "back";
@@ -613,6 +623,66 @@ footer nav a:hover{color:var(--ink)}
       const d = st.drop;
       x.drawImage(BOX_ART, Math.round(d.x - 4 * d.s), Math.round(d.y - 3 * d.s), 8 * d.s, 6 * d.s);
     }
+  }
+
+  // In the air he's in front of every hill but still behind the name tags and the window.
+  function drawGlider(x, c) {
+    const g = st.g, s = g.s, k = g.k, flip = g.face < 0;
+    c.style.zIndex = 38;
+    x.save();
+    x.translate(g.x, g.y - 26 * s);   // the canopy's middle: the point he swings from
+    x.rotate(g.ang);
+    x.scale(s, s);
+    const kx = 0.3 + 0.7 * k, ky = 0.35 + 0.65 * k, top = -5 + (1 - k) * 12;   // a filling canopy is small and low
+    x.globalAlpha = Math.min(1, 0.25 + k);
+    x.strokeStyle = "rgba(27,28,32,.75)"; x.lineWidth = 0.6;
+    x.beginPath();
+    x.moveTo(-13 * kx, top + 9 * ky); x.lineTo(-2.5, 19);
+    x.moveTo(13 * kx, top + 9 * ky); x.lineTo(2.5, 19);
+    x.moveTo(0, top + 5 * ky); x.lineTo(0, 18);
+    x.stroke();
+    x.drawImage(GLIDER_ART, -15 * kx, top, 30 * kx, 11 * ky);
+    x.globalAlpha = 1;
+    x.drawImage(FRAMES[[st.frame, false, flip, g.legs].join()], flip ? -10.5 : -5.5, 11, 16, 16);
+    x.restore();
+  }
+
+  // After the last drop he doesn't walk home: he opens a glider, swoops out and floats down to the old PC.
+  function takeoff() {
+    const S = at(st.a), home = route.stops[0].a + 12 * route.stops[0].p.s, E = at(home);
+    const D = Math.hypot(E.x - S.x, E.y - S.y);
+    const inX = v => Math.max(30, Math.min(W - 30, v));
+    st.g = { S, E, home, P1: { x: inX(S.x - 0.6 * D), y: S.y + 0.12 * D }, P2: { x: inX(E.x - 0.9 * D), y: E.y - 0.22 * D },
+             dur: Math.max(3.5, Math.min(6.5, D / 70)), x: S.x, y: S.y, s: S.s, k: 0, ang: 0, face: -1, legs: true };
+    st.phase = "takeoff"; st.t = 0;
+  }
+  function fly(dt) {
+    const g = st.g;
+    st.t += dt;
+    if (st.phase === "takeoff") {          // the canopy fills while he runs on the spot
+      const k = Math.min(1, st.t / 0.7);
+      g.k = k * k * (3 - 2 * k); g.legs = true; g.ang = 0; g.s = g.S.s;
+      g.x = g.S.x; g.y = g.S.y - Math.sin(Math.PI * k) * 3 * g.S.s;
+      g.face = g.P1.x < g.S.x ? -1 : 1;
+      if (k >= 1) { st.phase = "glide"; st.t = 0; }
+    } else if (st.phase === "glide") {     // a smooth S-curve: out to one side, then in to land
+      const k = Math.min(1, st.t / g.dur), u = k * k * (3 - 2 * k), v = 1 - u;
+      const bez = (a, b, c2, d) => v * v * v * a + 3 * v * v * u * b + 3 * v * u * u * c2 + u * u * u * d;
+      const nx = bez(g.S.x, g.P1.x, g.P2.x, g.E.x), ny = bez(g.S.y, g.P1.y, g.P2.y, g.E.y);
+      if (Math.abs(nx - g.x) > 0.05) g.face = nx < g.x ? -1 : 1;
+      const air = Math.sin(Math.PI * k);   // 0 on the ground, 1 mid-flight
+      g.s = g.S.s + (g.E.s - g.S.s) * u;
+      g.x = nx; g.y = ny + Math.sin(st.t * 3) * 1.2 * g.s * air;
+      g.ang = 0.11 * Math.sin(st.t * 2.2) * air;
+      g.k = 1; g.legs = false;
+      if (k >= 1) { st.phase = "land"; st.t = 0; }
+    } else {                               // land: the canopy folds away
+      const k = Math.min(1, st.t / 0.6);
+      g.x = g.E.x; g.y = g.E.y; g.s = g.E.s; g.k = 1 - k; g.ang = 0;
+      if (k >= 1) { st.dir = g.face; st.a = g.home; st.g = null; st.phase = "rest"; st.t = 0; return; }
+    }
+    // the canopy rides about 31 art pixels above his feet: keep it below the window
+    g.y += Math.max(0, route.winBottom + 4 + 31 * g.s - g.y) * g.k;
   }
 
   // ---- motion --------------------------------------------------------------------------------------
@@ -642,7 +712,7 @@ footer nav a:hover{color:var(--ink)}
       if (k >= 1) { st.drop = null; tags[st.target].classList.add("done"); st.phase = "wait"; st.t = 0; }
     } else if (st.phase === "wait") {
       st.t += dt;
-      if (st.t > 0.45) st.phase = "back";
+      if (st.t > 0.45) { if (st.target === route.stops.length - 1) takeoff(); else st.phase = "back"; }
     } else if (st.phase === "back") {
       const home = route.stops[0].a + 12 * route.stops[0].p.s;
       st.a = Math.max(home, st.a - SPEED * 1.9 * p.s * dt);
@@ -651,6 +721,8 @@ footer nav a:hover{color:var(--ink)}
         if (st.target >= route.stops.length) { st.phase = "rest"; st.t = 0; }
         else st.phase = "carry";
       }
+    } else if (st.g) {
+      fly(dt);
     } else if (st.phase === "rest") {
       st.t += dt;
       if (st.t > 2.6) { tags.forEach(t => t.classList.remove("done")); st.target = 1; st.phase = "carry"; }
