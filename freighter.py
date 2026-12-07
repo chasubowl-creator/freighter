@@ -24,6 +24,7 @@ import argparse
 import contextlib
 import csv
 import datetime as dt
+import errno
 import functools
 import gzip
 import hashlib
@@ -35,6 +36,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unicodedata
@@ -42,6 +44,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import crate  # noqa: E402  (its sound-type words tell kit parts from kits, issue #76)
+import freighter_net as net  # noqa: E402  (Wi-Fi moves, issue #51)
 import manifest as rs  # noqa: E402
 from freighter_version import __version__  # noqa: E402
 try:
@@ -2098,6 +2101,437 @@ def cmd_pack(args):
                     "range": plan["range"]["label"] if plan["range"] is not None else None,
                     "projects": {k: v for k, v in plan["projects"].items() if k != "left_out"}}
     print("Next, on the new computer:  " + tool_cmd("freighter", f"unpack \"{bundle}\""))
+    return 0
+
+
+# --------------------------------------------------------------------------- Wi-Fi moves (issue #51)
+# The old computer sends, the new one receives and saves exactly the bundle pack would write to a drive, in
+# Music/Freighter/Received. Then it unpacks as usual. Everything the old computer sends is checked first.
+
+RECEIVED = "received.json"   # marks a bundle that came over the network (and when it finished arriving)
+SAFE_HOST = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._ -]{0,62}$")
+EXTRA_FILES = ("plugins.csv", "manifest-report/plugins.csv", "manifest-report/manifest-report.html")
+REPORT_NAMES = tuple(name for name, *_ in PACK_REPORTS)
+SYNC_BYTES, SYNC_FILES, HAVE_BATCH = 64 << 20, 2000, 5000
+
+
+def received_root():
+    return home() / "Music" / "Freighter" / "Received"
+
+
+def safe_host(name):
+    """The old computer's name, usable as a folder name here."""
+    name = name if isinstance(name, str) else ""
+    if SAFE_HOST.match(name) and ".." not in name:
+        return name
+    return re.sub(r"[^A-Za-z0-9._ -]+", "_", name).replace("..", "_").strip(" ._")[:63] or "old-computer"
+
+
+def received_manifest_problem(m):
+    """Why a manifest sent over the network can't be used, or None. Fixes the old computer's name up if it can't
+    be a folder name here."""
+    if not isinstance(m, dict) or not isinstance(m.get("items"), list) or len(m["items"]) > 20000:
+        return "what it sent isn't a move"
+    if not isinstance(m.get("bundle_version"), int) or m["bundle_version"] > BUNDLE_VERSION:
+        return "it comes from a newer Freighter. Update Freighter on this computer, then send again"
+    if m.get("source_os") not in ("windows", "mac", "other"):
+        return "it comes from a system Freighter doesn't know"
+    m["source_host"] = safe_host(m.get("source_host"))
+    seen = set()
+    for it in m["items"]:
+        if not isinstance(it, dict) or not isinstance(it.get("id"), str) or not ITEM_ID.match(it["id"]) \
+                or it["id"] in seen:
+            return "one of the folders it sent has a name that isn't safe"
+        seen.add(it["id"])
+        if not isinstance(it.get("label"), str) or not isinstance(it.get("source_path"), str):
+            return "one of the folders it sent has no name"
+        if not all(isinstance(it.get(k), int) and it[k] >= 0 for k in ("files", "bytes")):
+            return "one of the folders it sent has no size"
+    if not isinstance(m.get("user_folders") or {}, dict) or not isinstance(m.get("libraries") or [], list) \
+            or not isinstance(m.get("fl_search_paths") or [], list):
+        return "what it sent isn't a move"
+    return None
+
+
+class _Drop:
+    """Where the bytes of a file that can't be saved go, so the stream stays in step."""
+
+    def write(self, data):
+        return len(data)
+
+
+def _sync_send(ch, errors, label, skipped):
+    """Ask the new computer how the last batch went (and pass on what was skipped, for its progress)."""
+    ch.send_msg("sync", skipped_bytes=skipped[0], skipped_files=skipped[1])
+    skipped[0] = skipped[1] = 0
+    ack = ch.recv_msg(expect=("ack",))
+    for f in (ack.get("failed") or [])[:1000]:
+        errors.append(f"{label}: {f.get('rel')}: {f.get('why')} (on the new computer)")
+    if ack.get("stop"):
+        raise net.NetError(ack.get("message") or "The new computer stopped the move.")
+
+
+def send_bundle(ch, plan, host):
+    """Send a prepared plan (prepare_pack) over an open channel; returns the new computer's welcome and the
+    files that couldn't be sent."""
+    ch.send_msg("hello", protocol=net.PROTOCOL, version=__version__, host=host, os=THIS_OS)
+    hi = ch.recv_msg(expect=("welcome",))
+    cross = hi.get("os") != THIS_OS
+    # the other system's plugins can't run there: they're listed (as packing does), not sent
+    items = [dict(it, files=0, bytes=0, _files=[]) if it.get("plugin_files") and cross else it
+             for it in plan["items"]]
+    plan = dict(plan, items=items)
+    total, nfiles = sum(it["bytes"] for it in items), sum(len(it["_files"]) for it in items)
+    print("Saving the plugin list...", flush=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        rs.run_scan(Path(tmp) / "manifest-report", quick=True, safety=False)
+        ch.send_msg("manifest", manifest=pack_manifest(plan, host), bytes=total, files=nfiles)
+        ch.recv_msg(expect=("ready",))   # or the new computer's reason it can't (no space, newer bundle...)
+        for name in EXTRA_FILES:
+            src = Path(tmp) / ("manifest-report/plugins.csv" if name == "plugins.csv" else name)
+            if src.is_file():
+                size = src.stat().st_size
+                ch.send_msg("extra", name=name, size=size)
+                ch.send_file(str(src), size)
+    print(f"Sending {rs.human_size(total)} to {hi.get('name') or 'the new computer'}...", flush=True)
+    prog = Progress(total, "Sending", nfiles)
+    prog.add(0, files=0)
+    errors = []
+    for it in items:
+        if not it["_files"]:
+            continue
+        ch.send_msg("item", id=it["id"])
+        have = {}
+        while True:
+            m = ch.recv_msg(expect=("have", "have_end"))
+            if m["t"] == "have_end":
+                break
+            have.update(m.get("files") or {})
+        batch, skipped = [0, 0], [0, 0]
+        for rel, ap, size in it["_files"]:
+            try:
+                st = os.stat(long_path(ap))
+            except OSError as e:
+                errors.append(f"{ap}: {e}")
+                prog.add(size, copied=False)
+                continue
+            mtime = int(st.st_mtime)
+            had = have.get(rel)
+            if had and had[0] == st.st_size and had[1] in (None, mtime):   # it's there already, unchanged
+                prog.add(size, copied=False)
+                skipped[0] += size
+                skipped[1] += 1
+                continue
+            runnable = bool(it.get("plugin_files") and THIS_OS != "windows" and st.st_mode & 0o111)
+            ch.send_msg("file", rel=rel, size=st.st_size, mtime=mtime, mtime_ns=st.st_mtime_ns, x=runnable)
+            _digest, err = ch.send_file(long_path(ap), st.st_size, step=prog.part)
+            if err:
+                errors.append(f"{ap}: {err}")
+            prog.add(size, copied=not err)
+            batch[0] += st.st_size
+            batch[1] += 1
+            if batch[0] >= SYNC_BYTES or batch[1] >= SYNC_FILES:
+                _sync_send(ch, errors, it["label"], skipped)
+                batch = [0, 0]
+        _sync_send(ch, errors, it["label"], skipped)
+    ch.send_msg("reports", texts=pack_report_texts(plan, host, errors))
+    ch.send_msg("done", errors=len(errors))
+    ch.recv_msg(expect=("finished",))
+    return hi, errors, plan
+
+
+def ask_receiver(found):
+    """The menu's choice of computer to send to: one of found, a typed address, or None to stop."""
+    if found:
+        print("\n  Computers receiving on this network:")
+        for i, r in enumerate(found, 1):
+            print(f"    {i}  {r['name']}  ({r['address']})")
+        raw = input("  Choose a number, or type the address the new computer shows: ").strip()
+        if raw.isdigit() and 1 <= int(raw) <= len(found):
+            return found[int(raw) - 1]
+    else:
+        print("\n  No computer is receiving on this network yet. On the new computer, choose w in the menu (or "
+              "Receive in the app).\n  A VPN or a guest Wi-Fi network can hide computers from each other.")
+        raw = input("  Type the address the new computer shows, or press Enter to stop: ").strip()
+    return raw or None
+
+
+def pick_receiver(to=None, ask=None):
+    """(address, port, name) to send to: the typed address, or the computer found receiving on this network.
+    ask(found) chooses when none or several are found (the menu asks): a computer, a typed address or None."""
+    if to:
+        where = net.parse_address(to)
+        if not where:
+            sys.exit(f"\"{to}\" doesn't look like an address. Type it as shown on the new computer, like 192.168.1.20.")
+        return where[0], where[1], to
+    print("Looking for the new computer on this network...", flush=True)
+    found = net.find_receivers()
+    if len(found) != 1 and ask is not None:
+        r = ask(found)
+        if r is None:
+            sys.exit("Nothing sent.")
+        return pick_receiver(r) if isinstance(r, str) else (r["address"], r["port"], r["name"])
+    if not found:
+        sys.exit("No computer is receiving on this network. On the new computer, open Freighter and choose Receive "
+                 "(menu w, or the app), and keep it open. If it still isn't found, type the address it shows, with "
+                 "--to ADDRESS. A VPN or a guest Wi-Fi network can hide computers from each other.")
+    if len(found) > 1:
+        sys.exit("More than one computer is receiving:\n" + "\n".join(
+            f"  {r['name']}  {r['address']}" + (f":{r['port']}" if r["port"] != net.PORT else "")
+            for r in found) + "\nChoose one with --to ADDRESS.")
+    r = found[0]
+    return r["address"], r["port"], r["name"]
+
+
+@staying_awake
+def cmd_send(args):
+    """The old computer's side of a Wi-Fi move."""
+    why = net.available()
+    if why:
+        sys.exit(why)
+    plan = prepare_pack(args, False, verb="send")
+    address, port, name = pick_receiver(getattr(args, "to", None), getattr(args, "ask", None))
+    code = getattr(args, "code", None) or input(f"Type the code shown on {name}: ")
+    print(f"Connecting to {name}...", flush=True)
+    host = rs.host_name()
+    try:
+        ch = net.connect(address, code, port)
+    except net.NetError as e:
+        sys.exit(str(e))
+    try:
+        hi, errors, sent = send_bundle(ch, plan, host)
+    except net.NetError as e:
+        sys.exit(str(e))
+    finally:
+        ch.close()
+    other_os = [it for it in sent["items"] if it.get("plugin_files") and not it["files"]]
+    print(f"\nSent to {hi.get('name') or name}. Everything arrived and was checked.")
+    say_missing(plan["missing"], "already-missing.txt")
+    if other_os:
+        print(f"{len(other_os)} plugin folders weren't sent: they're for {'Windows' if THIS_OS == 'windows' else 'Mac'} only, and "
+              "the new computer will list them to install.")
+    if errors:
+        print(f"{len(errors)} files couldn't be sent (listed in pack-errors.txt on the new computer). Send again to "
+              "retry them.")
+    LAST["send"] = {"to": hi.get("name") or name, "address": address, "items": len(sent["items"]),
+                    "files": sum(len(it["_files"]) for it in sent["items"]),
+                    "bytes": sum(it["bytes"] for it in sent["items"]), "errors": len(errors),
+                    "plugins_other_os": len(other_os), "missing": len(missing_lines(plan["missing"])),
+                    "plugins_not_copied": plugins_not_copied(plan), "plugin_scan": plan["scan_note"]}
+    print("Next, on the new computer: unpack what arrived (it offers to).")
+    return 0
+
+
+def receive_bundle(ch, root, name):
+    """Save what the old computer sends as a bundle under root; returns its folder once everything is in."""
+    hello = ch.recv_msg(expect=("hello",))
+    if hello.get("protocol") != net.PROTOCOL:
+        ch.send_msg("error", message=net.Incompatible.message)
+        raise net.Incompatible()
+    ch.send_msg("welcome", name=name, os=THIS_OS, version=__version__)
+    m = ch.recv_msg(expect=("manifest",))
+    manifest = m.get("manifest")
+    why = received_manifest_problem(manifest)
+    if why:
+        ch.send_msg("error", message=f"The new computer can't take this move: {why}.")
+        ch.flush()
+        raise net.ProtocolError(f"The old computer's move couldn't be used: {why}.")
+    items = {it["id"]: it for it in manifest["items"]}
+    total = sum(it["bytes"] for it in manifest["items"])
+    bundle = find_bundle(root, manifest["source_host"])
+    w = BundleWriter(bundle)
+    w.open()
+    need = total - w.already_bytes(manifest["items"])
+    free = shutil.disk_usage(bundle).free
+    if need > free:
+        msg = (f"Not enough space on the new computer: the move needs {rs.human_size(need)} more, and it has "
+               f"{rs.human_size(free)} free. Free some space there, or leave something out, then send again.")
+        ch.send_msg("error", message=msg)
+        ch.flush()
+        sys.exit(msg)
+    w.write_manifest(manifest)
+    started = dt.datetime.now().isoformat(timespec="seconds")
+    (bundle / RECEIVED).write_text(json.dumps({"from": manifest["source_host"], "address": ch.peer,
+                                               "started": started, "finished": None,
+                                               "freighter_version": __version__}, indent=1), encoding="utf-8")
+    ch.send_msg("ready", bundle=bundle.name)
+    files = m.get("files") if isinstance(m.get("files"), int) else None
+    prog = Progress(total, "Receiving", files)
+    prog.add(0, files=0)
+    failed, stop, cur = [], None, None
+
+    def take(path, size, step=None):
+        """Receive a file into path (through a temporary name); returns (sha256, why it failed or None)."""
+        part = path.with_name(path.name + ".freighter-part")
+        try:
+            os.makedirs(long_path(path.parent), exist_ok=True)
+            out = open(long_path(part), "wb")
+        except OSError as e:
+            digest, end, _ = ch.recv_file(_Drop(), size, step)
+            return digest, e.strerror or str(e)
+        try:
+            with out:
+                digest, end, err = ch.recv_file(out, size, step)
+        except BaseException:
+            Path(long_path(part)).unlink(missing_ok=True)
+            raise
+        if err is None and end.get("ok") is True and end.get("sha256") == digest:
+            os.replace(long_path(part), long_path(path))
+            return digest, None
+        Path(long_path(part)).unlink(missing_ok=True)
+        if err is not None:
+            nonlocal stop
+            if getattr(err, "errno", None) == errno.ENOSPC:
+                stop = "The new computer's disk is full. Free some space there, then send again."
+            return digest, err.strerror or str(err)
+        return digest, str(end.get("error") or "it arrived damaged")[:300]
+
+    try:
+        while True:
+            msg = ch.recv_msg(expect=("extra", "item", "file", "sync", "reports", "done"))
+            t = msg["t"]
+            if t in ("extra", "file"):
+                size = msg.get("size")
+                if not isinstance(size, int) or not 0 <= size < 1 << 44:
+                    raise net.ProtocolError()
+            if t == "extra":
+                name_ = msg.get("name")
+                if name_ in EXTRA_FILES:
+                    take(bundle / name_, size)
+                else:
+                    ch.recv_file(_Drop(), size)
+            elif t == "item":
+                cur = items.get(msg.get("id"))
+                if cur is None:
+                    raise net.ProtocolError()
+                done = w.start_item(cur)
+                have = [(rel, [r["size"], r.get("mtime")]) for rel, r in done.items()
+                        if file_size(w.data_root / r["stored"]) == r["size"]]
+                for i in range(0, len(have), HAVE_BATCH):
+                    ch.send_msg("have", files=dict(have[i:i + HAVE_BATCH]))
+                ch.send_msg("have_end")
+            elif t == "file":
+                rel = msg.get("rel")
+                bad = "it came before its folder" if cur is None else \
+                    "its name is too long" if isinstance(rel, str) and len(rel) > 4000 else \
+                    unsafe_rel(rel, windows=False)
+                if bad:
+                    ch.recv_file(_Drop(), size)
+                    failed.append({"rel": str(rel)[:300], "why": f"left out, because {bad}"})
+                    prog.add(size, copied=False)
+                    continue
+                stored, dst = w.target(rel)
+                digest, err = take(dst, size, prog.part)
+                if err:
+                    failed.append({"rel": rel, "why": err})
+                    prog.add(size, copied=False)
+                    continue
+                mtime_ns = msg.get("mtime_ns")
+                if isinstance(mtime_ns, int) and mtime_ns > 0:
+                    try:
+                        os.utime(long_path(dst), ns=(mtime_ns, mtime_ns))   # keep "date modified"
+                    except (OSError, OverflowError, ValueError):
+                        pass
+                mtime = msg.get("mtime") if isinstance(msg.get("mtime"), int) else None
+                w.add(rel, stored, size, digest, mtime, msg.get("x") is True)
+                prog.add(size)
+            elif t == "sync":
+                sb, sf = msg.get("skipped_bytes"), msg.get("skipped_files")
+                if isinstance(sb, int) and isinstance(sf, int) and sb >= 0 and sf >= 0:
+                    prog.add(sb, files=sf, copied=False)
+                ch.send_msg("ack", failed=failed[:1000], stop=bool(stop), message=stop)
+                failed = []
+                if stop:
+                    ch.flush()
+                    sys.exit(stop)
+            elif t == "reports":
+                texts = msg.get("texts")
+                if isinstance(texts, dict):
+                    w.write_reports({k: v for k, v in texts.items() if k in REPORT_NAMES and isinstance(v, str)})
+            elif t == "done":
+                errors = msg.get("errors") if isinstance(msg.get("errors"), int) else 0
+                w.finish(manifest["items"], errors)
+                info = json.loads((bundle / RECEIVED).read_text(encoding="utf-8"))
+                info["finished"] = dt.datetime.now().isoformat(timespec="seconds")
+                (bundle / RECEIVED).write_text(json.dumps(info, indent=1), encoding="utf-8")
+                ch.send_msg("finished", bundle=bundle.name)
+                ch.flush()
+                return bundle
+    finally:
+        w.end_item()
+
+
+@staying_awake
+def receive_move(into=None, port=net.PORT, code=None, host="", ready=None, wait=None, discover=True):
+    """The new computer's side of a Wi-Fi move: show a code, wait for the old computer, and save what it sends
+    as a bundle in Music/Freighter/Received (or into). Returns the bundle's folder once everything has arrived.
+    If the connection drops it keeps waiting, so the old computer can send again and carry on. ready(info) hears
+    the code, this computer's name, its addresses and the port once it's listening."""
+    why = net.available()
+    if why:
+        sys.exit(why)
+    root = Path(into) if into else received_root()
+    root.mkdir(parents=True, exist_ok=True)
+    name = rs.host_name()
+    try:
+        listener = net.Listener(host=host, port=port, code=code,
+                                on_code=lambda c: print(f"\nAfter 5 wrong codes, there's a new one: {net.show_code(c)}",
+                                                        flush=True))
+    except OSError as e:
+        sys.exit(f"Freighter can't listen on this computer's network: {e.strerror or e}.")
+    responder = None
+    try:
+        addresses = [ip for ip, _ in net.local_addresses()] if not host else [host]
+        if discover:
+            try:
+                responder = net.Responder({"name": name, "os": THIS_OS, "port": listener.port,
+                                           "version": __version__}, host=host)
+            except OSError:
+                print("(This computer can't be found automatically; on the old computer, type its address.)")
+
+        def info():
+            return {"code": net.show_code(listener.code), "name": name, "addresses": addresses,
+                    "port": listener.port}
+        where = ", ".join(a + (f":{listener.port}" if listener.port != net.PORT else "") for a in addresses)
+        print(f"\nReceiving on {name}" + (f" ({where})" if where else "") + ".")
+        print(f"On the old computer, choose Send and type this code:  {net.show_code(listener.code)}")
+        print("If Windows or macOS asks whether Freighter may use the network, allow it (private networks).",
+              flush=True)
+        if ready:
+            ready(info())
+
+        def waiting():   # also how Cancel reaches this loop
+            report_progress("Waiting for the old computer", 0, 0, info())
+            return False
+        while True:
+            ch = listener.accept(timeout=wait, stop=waiting)
+            if ch is None:
+                sys.exit("Stopped waiting: the old computer didn't connect.")
+            print(f"\nConnected to {ch.peer}.", flush=True)
+            try:
+                bundle = receive_bundle(ch, root, name)
+            except net.ConnectionLost:
+                print("The connection dropped. Waiting for the old computer to send again (it carries on where it "
+                      "stopped)...", flush=True)
+                continue
+            except net.NetError as e:
+                print(f"{e} Waiting for the old computer...", flush=True)
+                continue
+            finally:
+                ch.close()
+            LAST["receive"] = {"bundle": str(bundle), "from": json.loads(
+                (bundle / "manifest.json").read_text(encoding="utf-8"))["source_host"]}
+            print(f"\nEverything arrived and was checked: {bundle}")
+            return bundle
+    finally:
+        listener.close()
+        if responder:
+            responder.close()
+
+
+def cmd_receive(args):
+    bundle = receive_move(into=args.into, port=args.port, code=args.code)
+    print("Next: unpack it:  " + tool_cmd("freighter", f"unpack \"{bundle}\""))
     return 0
 
 
@@ -4767,8 +5201,10 @@ MENU = """
     2  See what a move would take
     3  Rehearse the move here, safely (nothing is changed)
     4  Pack for the move onto a drive
+    s  Send over Wi-Fi to the new computer (no drive needed)
 
   On the NEW computer
+    w  Receive over Wi-Fi from the old computer
     5  Unpack a bundle from the drive
     6  Repair projects after unpacking
     7  Check my projects: missing samples, and plugins to install
@@ -5055,7 +5491,7 @@ def interactive_menu():
     while True:
         print(MENU.format(version=version_label()))
         try:
-            choice = input("  Choose 1-9, t, u, r or q: ").strip().lower()
+            choice = input("  Choose 1-9, s, w, t, u, r or q: ").strip().lower()
         except EOFError:   # nothing more to read (input closed): same as quitting
             return 0
         try:
@@ -5090,6 +5526,14 @@ def interactive_menu():
                             "this\n  computer still has the originals. For the best check, unplug the drive and plug it "
                             "back in first. (y/n): ").strip().lower().startswith("y"):
                         cmd_verify(argparse.Namespace(bundle=LAST["pack"]["bundle"]))
+            elif choice == "s":   # Wi-Fi moves (issue #51)
+                since, until = ask_range()
+                cmd_send(argparse.Namespace(to=None, code=None, include=[], skip=[], include_programs=False,
+                                            since=since, until=until, ask=ask_receiver))
+            elif choice == "w":
+                bundle = receive_move()
+                if input("\n  Unpack it now? (y/n): ").strip().lower().startswith("y"):
+                    cmd_unpack(argparse.Namespace(bundle=str(bundle), dest_for=[], anyway=False))
             elif choice == "5":
                 bundle = ask_path("  Drag the Freighter-... folder from the drive into this window, then press Enter: ")
                 if bundle:
@@ -5131,7 +5575,7 @@ def interactive_menu():
             elif choice in ("q", "quit", "exit", ""):
                 return 0
             else:
-                print("  Type a number from 1 to 9, or q to quit.")
+                print("  Type a number from 1 to 9, a letter from the list, or q to quit.")
                 continue
         except SystemExit as e:  # commands exit with a message on problems; show it and keep the menu
             if e.code not in (None, 0):
@@ -5180,6 +5624,22 @@ def main():
                    help="also pack programs and installers found in your folders (left out by default)")
     add_range_args(s)
     s.set_defaults(fn=cmd_pack)
+
+    s = sub.add_parser("send", help="send your files over Wi-Fi to the new computer (it shows a code)")
+    s.add_argument("--to", metavar="ADDRESS", help="the new computer's address (found by itself if left out)")
+    s.add_argument("--code", help="the code the new computer shows (asked for if left out)")
+    s.add_argument("--include", action="append", default=[], metavar="FOLDER", help="also send this folder")
+    s.add_argument("--skip", action="append", default=[], metavar="ID", help="leave out this item")
+    s.add_argument("--include-programs", action="store_true",
+                   help="also send programs and installers found in your folders (left out by default)")
+    add_range_args(s)
+    s.set_defaults(fn=cmd_send)
+
+    s = sub.add_parser("receive", help="receive files over Wi-Fi from the old computer (shows a code)")
+    s.add_argument("--into", metavar="FOLDER", help="where to save what arrives (default Music/Freighter/Received)")
+    s.add_argument("--port", type=int, default=net.PORT, help=f"network port to listen on (default {net.PORT})")
+    s.add_argument("--code", help=argparse.SUPPRESS)
+    s.set_defaults(fn=cmd_receive)
 
     s = sub.add_parser("unpack", help="put a bundle's files in place on this computer")
     s.add_argument("bundle")

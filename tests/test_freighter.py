@@ -17,6 +17,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -26,6 +27,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 import manifest as rs  # noqa: E402
 import freighter as rm  # noqa: E402
+import freighter_net as net  # noqa: E402
 
 
 # --------------------------------------------------------------------------- fixtures
@@ -1713,6 +1715,216 @@ class CrossOSMove(TempDirCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(net.available() is None, "Wi-Fi moves need Python 3.13 or newer")
+class NetworkMove(TempDirCase):
+    """Issue #51: send over the network (here 127.0.0.1), receive, unpack. Both computers run in this process: the
+    new one in a thread, with every folder given to it, so the old computer's stand-in home doesn't matter."""
+    build_old_computer, pack, unpack = FullMove.build_old_computer, FullMove.pack, FullMove.unpack
+    CODE = "K7QM4XPA"
+
+    def start_receiver(self, into):
+        got, ready = {}, threading.Event()
+
+        def run():
+            try:
+                got["bundle"] = rm.receive_move(into=into, port=0, code=self.CODE, host="127.0.0.1", wait=20,
+                                                discover=False, ready=lambda i: (got.update(info=i), ready.set()))
+            except BaseException as e:   # SystemExit included: the test looks at it
+                got["error"] = e
+            finally:
+                ready.set()
+        t = threading.Thread(target=run, daemon=True)
+        with quiet():
+            t.start()
+            ready.wait(10)
+        self.assertIn("info", got, got.get("error"))
+        return t, got
+
+    def send(self, old, got, **kw):
+        args = argparse.Namespace(to=f"127.0.0.1:{got['info']['port']}", code=net.show_code(self.CODE).lower(),
+                                  include=[], skip=[], include_programs=False, **kw)
+        with as_home(old), quiet():
+            return rm.cmd_send(args)
+
+    @staticmethod
+    def records(bundle):
+        m = json.loads((bundle / "manifest.json").read_text())
+        return {it["id"]: rm.read_jsonl(bundle / "index" / f"{it['id']}.jsonl") for it in m["items"]}
+
+    def test_a_wifi_move_saves_the_same_bundle_a_drive_gets_and_unpacks(self):
+        old, new = self.build_old_computer(), self.tmp / "new"
+        drive = self.pack(old, self.tmp / "drive")
+        t, got = self.start_receiver(self.tmp / "received")
+        self.assertEqual(self.send(old, got), 0)
+        with quiet():
+            t.join(30)
+        bundle = got.get("bundle")
+        self.assertTrue(bundle, got.get("error"))
+        self.assertEqual(bundle.parent, self.tmp / "received")
+        received = json.loads((bundle / rm.RECEIVED).read_text())
+        self.assertTrue(received["finished"])
+        a, b = (json.loads((x / "manifest.json").read_text()) for x in (drive, bundle))
+        a.pop("created"), b.pop("created")
+        self.assertEqual(a, b)
+        self.assertEqual(self.records(drive), self.records(bundle), "the same records, names and checksums")
+        for item, recs in self.records(bundle).items():
+            for rec in recs.values():
+                self.assertEqual((bundle / "data" / item / rec["stored"]).read_bytes(),
+                                 (drive / "data" / item / rec["stored"]).read_bytes())
+        self.assertEqual(rm.bundle_problems(bundle, b), [])
+        for name in rm.EXTRA_FILES:
+            self.assertTrue((bundle / name).is_file(), name)
+        for name in rm.REPORT_NAMES:
+            self.assertEqual((bundle / name).exists(), (drive / name).exists(), name)
+        self.assertIn("gone.wav", (bundle / "already-missing.txt").read_text())
+        self.assertEqual(rm.LAST["send"]["errors"], 0)
+
+        kick = self.kick.read_bytes()
+        shutil.rmtree(old)   # the old computer is gone
+        self.unpack(bundle, new)
+        kicks = list((new / "Desktop" / "DrumKits" / "Kicks").iterdir())
+        self.assertEqual([k.read_bytes() for k in kicks], [kick])
+        self.assertEqual(rm.LAST["unpack"]["bad"], [])
+
+    def test_after_a_drop_sending_again_sends_only_whats_missing(self):
+        old = self.build_old_computer()
+        t, got = self.start_receiver(self.tmp / "received")
+        real, sent = net.Channel.send_file, []
+
+        def flaky(ch, path, size, step=None):
+            if "manifest-report" not in str(path):
+                sent.append(path)
+                if len(sent) == 2:
+                    raise net.ConnectionLost()   # the Wi-Fi drops during the second file
+            return real(ch, path, size, step)
+        with mock.patch.object(net.Channel, "send_file", flaky), self.assertRaises(SystemExit) as e:
+            self.send(old, got)
+        self.assertIn("carries on where it stopped", str(e.exception.code))
+
+        sent.clear()
+
+        def counted(ch, path, size, step=None):
+            if "manifest-report" not in str(path):
+                sent.append(path)
+            return real(ch, path, size, step)
+        with mock.patch.object(net.Channel, "send_file", counted):
+            self.send(old, got)
+        with quiet():
+            t.join(30)
+        bundle = got.get("bundle")
+        self.assertTrue(bundle, got.get("error"))
+        total = sum(len(r) for r in self.records(bundle).values())
+        self.assertEqual(len(sent), total - 1, "the file that arrived before the drop isn't sent again")
+        self.assertEqual(rm.bundle_problems(bundle, json.loads((bundle / "manifest.json").read_text())), [])
+
+    def test_a_hostile_sender_cant_write_outside_and_damage_is_never_recorded(self):
+        t, got = self.start_receiver(self.tmp / "received")
+        src = write(self.tmp / "src.wav", b"0123456789")
+        ch = net.connect("127.0.0.1", self.CODE, port=got["info"]["port"])
+        ch.send_msg("hello", protocol=net.PROTOCOL, version="x", host="evil", os=rm.THIS_OS)
+        ch.recv_msg(expect=("welcome",))
+        item = {"id": "i1", "label": "Kits", "source_path": str(self.tmp / "kits"), "files": 4, "bytes": 40}
+        ch.send_msg("manifest", files=4, bytes=40, manifest={
+            "bundle_version": rm.BUNDLE_VERSION, "source_host": "../../evil", "source_os": rm.THIS_OS,
+            "items": [item], "user_folders": {}, "libraries": [], "fl_search_paths": []})
+        ch.recv_msg(expect=("ready",))
+        ch.send_msg("extra", name="../../evil.txt", size=10)
+        ch.send_file(str(src), 10)
+        ch.send_msg("item", id="i1")
+        while ch.recv_msg(expect=("have", "have_end"))["t"] != "have_end":
+            pass
+        for rel in ["../../escape.wav", "/tmp/freighter-escape.wav", "ok/fine.wav"]:
+            ch.send_msg("file", rel=rel, size=10, mtime=0)
+            ch.send_file(str(src), 10)
+        ch.send_msg("file", rel="ok/damaged.wav", size=10, mtime=0)   # its checksum doesn't match
+        ch._write(b"0123456789")
+        ch.send_msg("end", sha256="0" * 64, ok=True)
+        ch.send_msg("sync", skipped_bytes=0, skipped_files=0)
+        ack = ch.recv_msg(expect=("ack",))
+        ch.send_msg("reports", texts={"../../evil.txt": "x", "left-behind.txt": "setup.exe"})
+        ch.send_msg("done", errors=0)
+        ch.recv_msg(expect=("finished",))
+        ch.close()
+        with quiet():
+            t.join(10)
+        bundle = got["bundle"]
+        self.assertTrue(bundle.name.startswith("Freighter-evil-"), bundle.name)
+        self.assertEqual(bundle.parent, self.tmp / "received")
+        self.assertEqual([p for p in self.tmp.rglob("*escape.wav")], [])
+        self.assertFalse(Path("/tmp/freighter-escape.wav").exists())
+        self.assertEqual([p for p in self.tmp.rglob("evil.txt")], [])
+        self.assertEqual(list(self.records(bundle)["i1"]), ["ok/fine.wav"])
+        whys = {f["rel"]: f["why"] for f in ack["failed"]}
+        self.assertIn("left out", whys["../../escape.wav"])
+        self.assertIn("damaged", whys["ok/damaged.wav"])
+        self.assertFalse(list(bundle.rglob("*.freighter-part")))
+        self.assertEqual((bundle / "left-behind.txt").read_text(), "setup.exe")
+
+    def test_a_bad_manifest_is_refused_with_a_reason(self):
+        t, got = self.start_receiver(self.tmp / "received")
+        ch = net.connect("127.0.0.1", self.CODE, port=got["info"]["port"])
+        ch.send_msg("hello", protocol=net.PROTOCOL, version="x", host="x", os=rm.THIS_OS)
+        ch.recv_msg(expect=("welcome",))
+        ch.send_msg("manifest", files=0, bytes=0, manifest={
+            "bundle_version": rm.BUNDLE_VERSION, "source_host": "x", "source_os": rm.THIS_OS,
+            "items": [{"id": "../x", "label": "x", "source_path": "x", "files": 0, "bytes": 0}]})
+        with self.assertRaises(net.NetError) as e:
+            ch.recv_msg(expect=("ready",))
+        self.assertIn("isn't safe", str(e.exception))
+        ch.close()
+        self.assertFalse(list((self.tmp / "received").iterdir()), "nothing written")
+
+    def test_not_enough_space_is_refused_before_anything_is_sent(self):
+        old = self.build_old_computer()
+        t, got = self.start_receiver(self.tmp / "received")
+        with mock.patch.object(rm.shutil, "disk_usage", lambda p: mock.Mock(free=1000)), \
+                self.assertRaises(SystemExit) as e:
+            self.send(old, got)
+        self.assertIn("Not enough space on the new computer", str(e.exception.code))
+        with quiet():
+            t.join(10)
+        self.assertIn("Not enough space", str(got["error"].code))
+        self.assertFalse(list((self.tmp / "received").rglob("*.wav")))
+
+
+class SendTo(unittest.TestCase):
+    """Which computer a Wi-Fi move goes to (issue #51)."""
+    ONE = [{"address": "10.0.0.2", "port": 47321, "name": "Studio"}]
+    TWO = ONE + [{"address": "10.0.0.3", "port": 47400, "name": "Laptop"}]
+
+    def test_a_typed_address(self):
+        self.assertEqual(rm.pick_receiver("192.168.1.20:47400"), ("192.168.1.20", 47400, "192.168.1.20:47400"))
+        with self.assertRaises(SystemExit) as e:
+            rm.pick_receiver("not an address!")
+        self.assertIn("doesn't look like an address", str(e.exception.code))
+
+    def test_the_one_computer_receiving(self):
+        with mock.patch.object(rm.net, "find_receivers", lambda: self.ONE), quiet():
+            self.assertEqual(rm.pick_receiver(), ("10.0.0.2", 47321, "Studio"))
+
+    def test_several_or_none(self):
+        with mock.patch.object(rm.net, "find_receivers", lambda: self.TWO), quiet():
+            with self.assertRaises(SystemExit) as e:
+                rm.pick_receiver()
+            self.assertIn("--to ADDRESS", str(e.exception.code))
+            self.assertIn("10.0.0.3:47400", str(e.exception.code))
+            self.assertEqual(rm.pick_receiver(ask=lambda found: found[1]), ("10.0.0.3", 47400, "Laptop"))
+            with mock.patch("builtins.input", lambda prompt: "2"):
+                self.assertEqual(rm.pick_receiver(ask=rm.ask_receiver)[2], "Laptop")
+        with mock.patch.object(rm.net, "find_receivers", lambda: []), quiet():
+            with self.assertRaises(SystemExit) as e:
+                rm.pick_receiver()
+            self.assertIn("choose Receive", str(e.exception.code))
+            with mock.patch("builtins.input", lambda prompt: "10.0.0.9"):
+                self.assertEqual(rm.pick_receiver(ask=rm.ask_receiver)[:2], ("10.0.0.9", net.PORT))
+            with mock.patch("builtins.input", lambda prompt: ""), self.assertRaises(SystemExit):
+                rm.pick_receiver(ask=rm.ask_receiver)
+
+    def test_the_menu_offers_wifi_moves(self):
+        self.assertIn("s  Send over Wi-Fi", rm.MENU)
+        self.assertIn("w  Receive over Wi-Fi", rm.MENU)
 
 
 class ProgressGuess(unittest.TestCase):
