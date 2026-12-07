@@ -2511,6 +2511,9 @@ def receive_move(into=None, port=net.PORT, code=None, host="", ready=None, wait=
         print(f"On the old computer, choose Send and type this code:  {net.show_code(listener.code)}")
         print("If Windows or macOS asks whether Freighter may use the network, allow it (private networks).",
               flush=True)
+        print("(Chose Cancel or Deny there? " + ("Windows Security → Firewall & network protection → Allow an app "
+              "through firewall: tick Private next to freighter.)" if THIS_OS == "windows" else
+              "System Settings → Network → Firewall → Options: allow freighter.)"), flush=True)
         if ready:
             ready(info())
 

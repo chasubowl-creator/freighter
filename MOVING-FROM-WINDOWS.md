@@ -71,6 +71,8 @@ Do step 1 first, so Freighter is on both computers. Then:
 2. **The first time,** Windows asks whether Freighter may use networks: tick **Private networks** and choose
    **Allow**. If your Wi-Fi is set to Public, set it to Private (Settings → Network & internet → Wi-Fi → your
    network). A Mac asks about incoming connections: choose **Allow**.
+   Chose Cancel by mistake? Windows then blocks Freighter: open **Windows Security → Firewall & network
+   protection → Allow an app through firewall → Change settings**, and tick **Private** next to freighter.
 3. **Old computer:** type **s** (or type **9** and choose **Send over Wi-Fi**). Pick the new computer from the
    list, or type the address the new computer shows. Then type the code.
 4. **Wait.** Both screens show progress and time left. Keep both computers plugged in, with their lids open.

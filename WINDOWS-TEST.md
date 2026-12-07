@@ -122,7 +122,9 @@ The second computer needs Freighter too (Step 1), on the same Wi-Fi or plugged i
 1. **On the second computer:** open Freighter, type **9**, and choose **Receive over Wi-Fi**. It shows a code
    like `K7QM-4XPA`.
 2. If Windows asks whether Freighter may use networks, tick **Private networks** and choose **Allow**. (A Mac
-   asks about incoming connections: choose **Allow**.) Take a photo of the prompt.
+   asks about incoming connections: choose **Allow**.) Take a photo of the prompt. Chose Cancel by mistake?
+   Open **Windows Security → Firewall & network protection → Allow an app through firewall → Change
+   settings**, and tick **Private** next to freighter.
 3. **On this PC:** type **9**, choose **Send over Wi-Fi**, and untick everything except one small folder.
 4. Pick the second computer from the list (or type the address it shows), then type the code. Note the
    speed it shows.

@@ -831,6 +831,8 @@ function receive() {
     el("ul", {},
       el("li", {}, win ? "If Windows asks whether Freighter may use networks, tick Private networks and choose Allow. If your Wi-Fi is set to Public, set it to Private (Settings → Network & internet → Wi-Fi → your network)."
         : "If macOS asks whether Freighter may accept incoming connections, choose Allow."),
+      el("li", {}, win ? "Chose Cancel by mistake? Windows then blocks Freighter. Open Windows Security → Firewall & network protection → Allow an app through firewall → Change settings, and tick Private next to freighter."
+        : "Chose Deny by mistake? Open System Settings → Network → Firewall → Options, and set freighter to Allow incoming connections."),
       el("li", {}, "Both computers on the same network: not a guest Wi-Fi, and any VPN turned off."),
       el("li", {}, "A security app with its own firewall (Norton, Bitdefender, McAfee…) may need to allow Freighter too."),
       el("li", {}, "Or type this computer's address on the old one (shown above).")));
