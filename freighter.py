@@ -2374,16 +2374,25 @@ def receive_bundle(ch, root, name):
         except OSError as e:
             digest, end, _ = ch.recv_file(_Drop(), size, step)
             return digest, e.strerror or str(e)
+        digest, end, err = "", {}, None
         try:
             with out:
                 digest, end, err = ch.recv_file(out, size, step)
+        except OSError as e:   # closing it failed (a full disk): every byte was read, so the stream is in step
+            err = err or e
         except BaseException:
             Path(long_path(part)).unlink(missing_ok=True)
             raise
         if err is None and end.get("ok") is True and end.get("sha256") == digest:
-            os.replace(long_path(part), long_path(path))
-            return digest, None
-        Path(long_path(part)).unlink(missing_ok=True)
+            try:
+                os.replace(long_path(part), long_path(path))
+                return digest, None
+            except OSError as e:   # e.g. Windows: the old copy is open in another program. One file, not the move
+                err = e
+        try:
+            Path(long_path(part)).unlink(missing_ok=True)
+        except OSError:
+            pass
         if err is not None:
             nonlocal stop
             if getattr(err, "errno", None) == errno.ENOSPC:

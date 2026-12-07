@@ -1902,6 +1902,30 @@ class NetworkMove(TempDirCase):
         self.assertEqual(order, ["scan", "connect"])
         self.assertTrue((got["bundle"] / "plugins.csv").is_file())
 
+    def test_a_file_that_cant_be_put_in_place_is_listed_and_the_move_goes_on(self):
+        """Windows can refuse the last step (renaming the finished file) when another program has it open."""
+        old = self.build_old_computer()
+        t, got = self.start_receiver(self.tmp / "received")
+        real = os.replace
+
+        def refuse_the_snare(src, dst):
+            if str(src).endswith("snare.wav.freighter-part"):
+                raise PermissionError(13, "The file is open in another program")
+            return real(src, dst)
+        with mock.patch.object(rm.os, "replace", refuse_the_snare):
+            self.assertEqual(self.send(old, got), 0)
+            with quiet():
+                t.join(30)
+        bundle = got.get("bundle")
+        self.assertTrue(bundle, got.get("error"))
+        self.assertEqual(rm.LAST["send"]["errors"], 1)
+        self.assertIn("snare.wav", (bundle / "pack-errors.txt").read_text())
+        self.assertIn("open in another program", (bundle / "pack-errors.txt").read_text())
+        self.assertFalse(list(bundle.rglob("*.freighter-part")))
+        rels = [r["rel"] for recs in self.records(bundle).values() for r in recs.values()]
+        self.assertFalse([r for r in rels if r.endswith("snare.wav")], "never recorded as arrived")
+        self.assertTrue([r for r in rels if r.endswith("vox.wav")], "the other files arrived")
+
 
 @unittest.skipUnless(net.available() is None, "Wi-Fi moves need Python 3.13 or newer")
 class WifiSelfCheck(unittest.TestCase):
@@ -1934,6 +1958,7 @@ class MoveMode(NetworkMove):
     test_a_bad_manifest_is_refused_with_a_reason = None
     test_not_enough_space_is_refused_before_anything_is_sent = None
     test_the_plugin_list_is_made_before_connecting = None
+    test_a_file_that_cant_be_put_in_place_is_listed_and_the_move_goes_on = None
 
     def test_a_received_bundle_can_be_deleted_without_unpacking(self):
         old, new = self.build_old_computer(), self.tmp / "new"
