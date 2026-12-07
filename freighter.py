@@ -3,21 +3,25 @@
 Freighter - move a music production setup between computers (Windows <-> Mac, or same OS).
 
 Plugins move as a list (reinstall them from each maker). Your own files - projects,
-samples, presets - move as files, via a bundle folder on an external drive.
+samples, presets - move as files: over your home Wi-Fi straight to the new computer, or
+via a bundle folder on an external drive.
 
   OLD computer:
     python3 freighter.py scan                         _Manifest report + list of your projects
     python3 freighter.py pack --list                  show what can be moved, with sizes
-    python3 freighter.py pack --to /Volumes/DRIVE     copy it to a bundle on the drive
+    python3 freighter.py send                         send it over Wi-Fi (type the code the new computer shows)
+    python3 freighter.py pack --to /Volumes/DRIVE     or copy it to a bundle on the drive
         options: --include FOLDER (extra folders, e.g. sample libraries), --skip ID
 
   NEW computer:
+    python3 freighter.py receive --unpack             receive over Wi-Fi, then put everything in place
     python3 freighter.py unpack /Volumes/DRIVE/Freighter-PC-2026-11-12
     python3 freighter.py fix-ableton                  repoint samples in Ableton projects
     python3 freighter.py fix-fl                       repoint samples in FL Studio projects (check-fl: report only)
     python3 manifest.py --compare BUNDLE/plugins.csv   plugins still to reinstall
 
-Needs only Python 3.8+. Nothing leaves your computer. Use "py" instead of "python3" on Windows.
+Needs only Python 3.8+ (Wi-Fi moves: 3.13+, which the downloads have). Nothing goes online: a Wi-Fi move
+goes straight to your other computer, encrypted. Use "py" instead of "python3" on Windows.
 """
 
 import argparse
@@ -2953,7 +2957,14 @@ def bundle_summary(path):
             "bytes": sum(it.get("bytes", 0) or 0 for it in manifest.get("items", [])),
             "same_os": manifest.get("source_os") == THIS_OS, "problems": problems,
             "version": manifest.get("freighter_version", ""),
-            "range": (manifest.get("projects_range") or {}).get("label")}
+            "range": (manifest.get("projects_range") or {}).get("label"),
+            "received": (path / RECEIVED).is_file()}   # came over Wi-Fi: unpacking moves it, not copies (issue #51)
+
+
+def received_bundles():
+    """Bundles that arrived over Wi-Fi and are still waiting in Music/Freighter/Received (they take up space)."""
+    return [b for b in (bundle_summary(x) for x in find_bundles(received_root(), depth=0)
+                        if (x / RECEIVED).is_file()) if b]
 
 
 def find_bundles(folder, depth=1):

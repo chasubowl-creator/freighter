@@ -6,7 +6,8 @@ files (most free and indie ones) come along too, back in their plugin folders, a
 checks them on both computers. For the rest, which install
 through their maker's app, **_Manifest**, the free plugin scan, gives you a reinstall checklist grouped by maker.
 
-FL Studio and Ableton Live. Windows and Mac, in any direction. Free, and everything runs locally.
+FL Studio and Ableton Live. Windows and Mac, in any direction, over your home Wi-Fi or with a drive. Free, and
+everything runs locally.
 
 ## Install
 
@@ -21,10 +22,11 @@ FL Studio and Ableton Live. Windows and Mac, in any direction. Free, and everyth
 4. A numbered menu opens; **9** opens the app in your browser. The same steps are in `START HERE.txt` inside the zip.
 
 **What Freighter touches:** it only reads your music folders and projects on the old computer, and writes only to the
-drive you pick. On the new computer it puts your files back where they were (or in `Music/Freighter`), repairs
+drive you pick (or, over Wi-Fi, to `Music/Freighter/Received` on the new computer). On the new computer it puts your files back where they were (or in `Music/Freighter`), repairs
 projects after keeping a backup of each, and puts copied plugins in their plugin folders (asking Windows first for
-Program Files). Everything it creates can be undone. Nothing is uploaded: it only goes online when you click
-"Check for updates" or a link.
+Program Files). Everything it creates can be undone. Nothing is uploaded: a Wi-Fi move goes straight from one computer to the
+other on your home network, encrypted with the code the new computer shows, and only while its Receive screen is
+open. Freighter only goes online when you click "Check for updates" or a link.
 
 ## Try it from source
 
