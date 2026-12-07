@@ -111,6 +111,30 @@ class Discovery(unittest.TestCase):
         self.assertEqual(found, [{"address": "127.0.0.1", "port": 47999, "name": "Studio PC", "os": "windows",
                                   "version": "0.9.0"}])
 
+    def test_a_windows_reset_doesnt_end_the_search(self):
+        """On Windows a "port unreachable" for an earlier datagram makes the next read fail (WSAECONNRESET)."""
+        info = {"name": "Studio PC", "os": "windows", "port": 47999, "version": "0.9.0"}
+        try:
+            r = net.Responder(info, host="127.0.0.1", port=0)
+        except OSError as e:
+            self.skipTest(f"can't listen here: {e}")
+
+        class Resets(socket.socket):
+            reset = False
+
+            def recvfrom(self, n):
+                if not Resets.reset:
+                    Resets.reset = True
+                    raise ConnectionResetError(10054, "An existing connection was forcibly closed")
+                return super().recvfrom(n)
+        try:
+            with mock.patch.object(net.socket, "socket", Resets):
+                found = net.find_receivers(wait=1.0, targets=["127.0.0.1"], port=r.sock.getsockname()[1])
+        finally:
+            r.close()
+        self.assertTrue(Resets.reset)
+        self.assertEqual([f["name"] for f in found], ["Studio PC"])
+
     def test_nobody_there(self):
         self.assertEqual(net.find_receivers(wait=0.3, targets=["127.0.0.1"], port=9), [])
 

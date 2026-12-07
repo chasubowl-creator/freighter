@@ -574,6 +574,8 @@ def find_receivers(wait=1.5, targets=None, port=DISCOVERY_PORT):
                 data, addr = s.recvfrom(2048)
             except socket.timeout:
                 continue
+            except ConnectionResetError:   # Windows: a "port unreachable" for an earlier probe. Keep listening
+                continue
             except OSError:
                 break
             try:
