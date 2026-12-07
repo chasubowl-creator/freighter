@@ -15,9 +15,9 @@ jobs:
         # unassigned on four tries in a row, which held back test build 8.
         include:
           - {os: windows-latest, python: "3.8"}
-          - {os: windows-latest, python: "3.12"}
+          - {os: windows-latest, python: "3.13"}
           - {os: macos-15-intel, python: "3.8"}
-          - {os: macos-latest, python: "3.12"}
+          - {os: macos-latest, python: "3.13"}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -59,7 +59,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.13"   # Wi-Fi moves (issue #51) need TLS pre-shared keys, new in Python 3.13
+      - name: This Python can make Wi-Fi moves (TLS with a pre-shared key)
+        run: python -c "import ssl, sys; sys.exit(0 if getattr(ssl, 'HAS_PSK', False) and hasattr(ssl.SSLContext, 'set_psk_server_callback') else 'This Python has no TLS pre-shared keys, which Wi-Fi moves need')"
       - name: Install PyInstaller
         run: python -m pip install pyinstaller==6.11.1
       - name: Name this build (shown in the app, and used by "Check for updates")

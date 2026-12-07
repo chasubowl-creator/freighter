@@ -39,7 +39,7 @@ Delete the `Rehearsal` folder in `Music/Freighter` afterwards.
 ## 3. Real Windows and Mac machines (automatic, once on GitHub)
 
 `.github/workflows/tests.yml` runs the automated tests, the scanner and `pack --list` on Windows and
-macOS, with old (3.8) and new (3.12) Python, every time code changes. This catches Windows-only problems
+macOS, with old (3.8) and new (3.13) Python, every time code changes. This catches Windows-only problems
 that can't show up on a Mac. Results are on the repository's **Actions** tab
 (https://github.com/chasubowl-creator/freighter/actions), which also holds the built programs.
 
