@@ -1733,6 +1733,33 @@ class ProgressGuess(unittest.TestCase):
         self.assertEqual((extra["files"], extra["files_total"]), (2, 4))
         self.assertAlmostEqual(extra["eta"], 20.0)   # 400 bytes left at 20 bytes/s, not 400 at 120 bytes/s
 
+    def test_a_big_file_moves_the_bar_before_it_is_done(self):
+        """About every 8 MiB inside a file (here every 1 MiB), and the file still counts once (issue #51)."""
+        seen, size = [], 7 * (1 << 20) // 2
+        rm.PROGRESS.listener = lambda *a: seen.append(a)
+        try:
+            with tempfile.TemporaryDirectory() as d, mock.patch.object(rm, "PROGRESS_STEP", 1 << 20), quiet():
+                src = Path(d) / "big.wav"
+                src.write_bytes(os.urandom(size))
+                p = rm.Progress(size, "Copying", 1)
+                digest = rm.copy_and_hash(src, Path(d) / "out" / "big.wav", step=p.part)
+                p.add(size)
+                self.assertEqual(digest, hashlib.sha256(src.read_bytes()).hexdigest())
+        finally:
+            rm.PROGRESS.listener = None
+        self.assertEqual([a[1] for a in seen], [1 << 20, 2 << 20, 3 << 20, size])
+        self.assertEqual([a[3]["files"] for a in seen], [0, 0, 0, 1])
+
+    def test_cancel_inside_a_big_file_leaves_no_half_copy(self):
+        def stop(n):
+            raise rm.Cancelled()
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(rm, "PROGRESS_STEP", 1 << 20):
+            src = Path(d) / "big.wav"
+            src.write_bytes(b"x" * (3 << 20))
+            with self.assertRaises(rm.Cancelled):
+                rm.copy_and_hash(src, Path(d) / "out" / "big.wav", step=stop)
+            self.assertEqual(list((Path(d) / "out").iterdir()), [], "no .freighter-part file left behind")
+
     def test_no_guess_until_there_is_something_to_go_on(self):
         with quiet():
             p = rm.Progress(1000, "Copying", 2)
@@ -1942,7 +1969,7 @@ class BlockedWrites(TempDirCase):
             rm.cmd_pack(argparse.Namespace(to=str(drive), list=False, include=[], skip=[], include_programs=False))
         new.mkdir()
 
-        def refuse(src, dst, direct=False):
+        def refuse(src, dst, direct=False, step=None):
             raise PermissionError(13, "Permission denied")
         with as_home(new), quiet(), mock.patch.object(rm, "copy_and_hash", refuse):
             rm.cmd_unpack(argparse.Namespace(bundle=str(next(drive.glob("Freighter-*"))), dest_for=[]))

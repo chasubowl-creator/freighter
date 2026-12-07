@@ -347,25 +347,43 @@ def file_size(p):
     return st.st_size if not os.path.isdir(long_path(p)) else None
 
 
-def copy_and_hash(src, dst, direct=False):
+PROGRESS_STEP = 8 << 20   # inside a big file, the bar moves (and Cancel can stop it) about every 8 MiB
+
+
+def copy_and_hash(src, dst, direct=False, step=None):
     """Copy src to dst; return the SHA-256 of what was copied. Unpack copies through a temporary name, so a copy
     cut off part-way never sits in someone's folders under the real name. Pack writes straight into the bundle
     (direct): a file only counts as packed once its index line is written after the copy, so a cut-off copy is
     simply copied again, and that saves a rename per file. Only the file's times are copied, not its permissions
-    or flags: two system calls fewer per file (issue #74)."""
+    or flags: two system calls fewer per file (issue #74). step(n), if given, hears about every 8 MiB copied
+    (Progress.part), so a 4 GB file moves the bar and can be cancelled."""
     dst = Path(dst)
     os.makedirs(long_path(dst.parent), exist_ok=True)
     final = long_path(dst)
     target = final if direct else long_path(dst.with_name(dst.name + ".freighter-part"))
     h = hashlib.sha256()
-    with open(long_path(src), "rb") as f, open(target, "wb") as out:
-        st = os.fstat(f.fileno())
-        while True:
-            chunk = f.read(1 << 20)
-            if not chunk:
-                break
-            h.update(chunk)
-            out.write(chunk)
+    try:
+        with open(long_path(src), "rb") as f, open(target, "wb") as out:
+            st = os.fstat(f.fileno())
+            pending = 0
+            while True:
+                chunk = f.read(1 << 20)
+                if not chunk:
+                    break
+                h.update(chunk)
+                out.write(chunk)
+                if step:
+                    pending += len(chunk)
+                    if pending >= PROGRESS_STEP:
+                        step(pending)
+                        pending = 0
+    except BaseException:   # an error, or Cancel: no half-copied file left under a temporary name
+        if not direct:
+            try:
+                os.remove(target)
+            except OSError:
+                pass
+        raise
     if not direct:
         os.replace(target, final)
     try:
@@ -563,6 +581,13 @@ class Progress:
         self.total, self.done, self.label, self.last, self.start = total_bytes, 0, label, 0.0, time.time()
         self.files, self.total_files = 0, total_files
         self.copied, self.copy_time, self.prev = 0, 0.0, time.time()
+        self.partial = 0   # bytes of the file being copied that part() already counted
+
+    def part(self, n):
+        """n more bytes of a big file copied: moves the bar before the file is done. The file's own add() later
+        counts only the rest."""
+        self.partial += n
+        self.add(n, files=0)
 
     def eta(self):
         if self.copy_time < 3 or not self.copied:
@@ -571,7 +596,9 @@ class Progress:
 
     def add(self, n, files=1, copied=True):
         now = time.time()
-        if copied and files:
+        if files and self.partial:
+            n, self.partial = n - self.partial, 0
+        if copied and (files or n):
             self.copied += n
             self.copy_time += now - self.prev
         self.prev = now
@@ -2045,7 +2072,7 @@ def cmd_pack(args):
                     prog.add(size, copied=False)
                     continue
                 try:
-                    digest = copy_and_hash(ap, dst, direct=True)
+                    digest = copy_and_hash(ap, dst, direct=True, step=prog.part)
                 except OSError as e:
                     errors.append(f"{ap}: {e}")
                     prog.add(size, copied=False)
@@ -2933,7 +2960,7 @@ def cmd_unpack(args):
             for d in missing_folders(dst.parent):
                 journal.write(json.dumps({"kind": "dir", "path": str(d)}) + "\n")
             try:
-                digest = copy_and_hash(src, dst)
+                digest = copy_and_hash(src, dst, step=prog.part)
             except OSError as e:
                 bad.append(f"{src}: {e}")
                 blocked = blocked or isinstance(e, PermissionError)
