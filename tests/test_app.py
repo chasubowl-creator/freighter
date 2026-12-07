@@ -1,5 +1,6 @@
 """Tests for the browser app's local server. Run: python3 -m unittest discover -s tests -v"""
 import contextlib
+import functools
 import http.client
 import io
 import json
@@ -63,11 +64,12 @@ class Server(unittest.TestCase):
         self.server.server_close()
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def request(self, method, path, body=None, token=True, host=None, origin=None):
-        c = http.client.HTTPConnection("127.0.0.1", self.app.port, timeout=10)
-        headers = {"Host": host or f"127.0.0.1:{self.app.port}"}
+    def request(self, method, path, body=None, token=True, host=None, origin=None, app_=None):
+        a = app_ or self.app   # app_: a second Freighter, for the other computer in a Wi-Fi move
+        c = http.client.HTTPConnection("127.0.0.1", a.port, timeout=10)
+        headers = {"Host": host or f"127.0.0.1:{a.port}"}
         if token:
-            headers["X-Freighter-Token"] = self.app.token if token is True else token
+            headers["X-Freighter-Token"] = a.token if token is True else token
         if origin:
             headers["Origin"] = origin
         data = json.dumps(body).encode() if body is not None else None
@@ -82,12 +84,13 @@ class Server(unittest.TestCase):
         except ValueError:
             return r.status, raw.decode("utf-8", "replace")
 
-    def wait(self, job_id, timeout=60):
+    def wait(self, job_id, timeout=60, app_=None, until=None):
+        """The job's view once it has finished (or once until(view) is true)."""
         end = time.time() + timeout
         while time.time() < end:
-            status, view = self.request("GET", f"/api/jobs/{job_id}")
+            status, view = self.request("GET", f"/api/jobs/{job_id}", app_=app_)
             self.assertEqual(status, 200)
-            if view["state"] != "running":
+            if view["state"] != "running" or (until and until(view)):
                 return view
             time.sleep(0.05)
         self.fail("job didn't finish")
@@ -251,6 +254,99 @@ class Server(unittest.TestCase):
         self.assertEqual(self.request("POST", "/api/jobs", {"kind": "unpack", "bundle": str(self.tmp)})[0], 400,
                          "a folder without manifest.json isn't a bundle")
         self.assertEqual(self.request("POST", "/api/jobs", {"kind": "verify", "bundle": str(self.tmp)})[0], 400)
+
+    def test_wifi_job_options_are_checked(self):
+        """Issue #51."""
+        send = lambda **kw: self.request("POST", "/api/jobs", dict({"kind": "send", "to": "192.168.1.20",
+                                                                     "code": "K7QM-4XPA"}, **kw))[0]
+        self.assertEqual(send(to="not an address!"), 400)
+        self.assertEqual(send(to=None), 400)
+        self.assertEqual(send(code="K7QM"), 400)
+        self.assertEqual(send(code=None), 400)
+        self.assertEqual(send(skip="x"), 400)
+        self.assertEqual(send(since="soon"), 400)
+        params, problem = app.clean_params("send", {"to": " 10.0.0.2:47400 ", "code": "k7qm-4xpa"})
+        self.assertEqual((params["to"], params["code"], problem), ("10.0.0.2:47400", "K7QM4XPA", None))
+
+    def test_the_new_computer_is_looked_for_only_when_asked(self):
+        found = [{"address": "10.0.0.2", "port": 47321, "name": "Studio", "os": "windows", "version": "0.9.0"}]
+        with mock.patch.object(app.net, "find_receivers", lambda: found) as f:
+            status, r = self.request("GET", "/api/peers")
+        self.assertEqual(status, 200)
+        if r["available"]:
+            self.assertEqual(r["peers"], found)
+        else:
+            self.assertIn("Python 3.13", r["why"])
+        self.assertEqual(r["os"], rm.THIS_OS)
+
+    @unittest.skipUnless(app.net.available() is None, "Wi-Fi moves need Python 3.13 or newer")
+    def test_send_receive_then_unpack_by_moving_through_the_app(self):
+        """Issue #51: two Freighters (the old and the new computer) on 127.0.0.1."""
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from test_freighter import make_flp
+        old, new = self.tmp / "old", self.tmp / "new"
+        kick = old / "Desktop" / "Kits" / "kick.wav"
+        kick.parent.mkdir(parents=True)
+        kick.write_bytes(b"kick" * 100)
+        make_flp(old / "Documents" / "Image-Line" / "FL Studio" / "Projects" / "Beat" / "Beat.flp", [str(kick)])
+        new.mkdir()
+        other, server2, _ = app.serve()   # the old computer's Freighter
+        local = functools.partial(rm.receive_move, host="127.0.0.1", port=0, discover=False)
+        try:
+            with mock.patch.object(rm, "receive_move", local):
+                with as_home(new):
+                    status, receiving = self.request("POST", "/api/jobs", {"kind": "receive"})
+                    self.assertEqual(status, 200)
+                    view = self.wait(receiving["id"], until=lambda v: (v["progress"] or {}).get("code"))
+                p = view["progress"]
+                self.assertEqual(p["label"], "Waiting for the old computer")
+                self.assertRegex(p["code"], r"^[0-9A-Z]{4}-[0-9A-Z]{4}$")
+                with as_home(old):
+                    status, sending = self.request("POST", "/api/jobs", {"kind": "send", "to": f"127.0.0.1:{p['port']}",
+                                                                         "code": p["code"].lower()}, app_=other)
+                    self.assertEqual(status, 200)
+                    sent = self.wait(sending["id"], app_=other)
+                self.assertEqual(sent["state"], "done", sent.get("error"))
+                self.assertEqual(sent["result"]["errors"], 0)
+                received = self.wait(receiving["id"])
+            self.assertEqual(received["state"], "done", received.get("error"))
+            b = received["result"]["bundle"]
+            self.assertTrue(b["received"])
+            self.assertEqual(b["problems"], [])
+            with as_home(new):
+                self.assertEqual([x["path"] for x in self.request("GET", "/api/home")[1]["received"]], [b["path"]],
+                                 "the home screen lists what's waiting to be unpacked")
+            shutil.rmtree(old)                      # the old computer is gone
+            with as_home(new), mock.patch.object(rm, "fl_is_running", lambda: False):
+                status, p = self.request("POST", "/api/unpack-preview", {"bundle": b["path"], "move": True})
+                self.assertEqual(status, 200)
+                status, started = self.request("POST", "/api/jobs", {"kind": "unpack", "bundle": b["path"], "move": True})
+                done = self.wait(started["id"])
+                self.assertEqual(done["state"], "done", done.get("error"))
+                self.assertTrue(done["result"]["unpack"]["moved"])
+                self.assertEqual(done["result"]["repair"]["samples_fixed"], 1)
+                self.assertFalse(Path(b["path"]).exists(), "moved, not copied: the received folder is gone")
+                self.assertEqual(self.request("GET", "/api/home")[1]["received"], [])
+                beat = new / "Documents" / "Image-Line" / "FL Studio" / "Projects" / "Beat" / "Beat.flp"
+                self.assertEqual(Path(rm.flp_samples(beat)[1][0]).read_bytes(), b"kick" * 100)
+                status, started = self.request("POST", "/api/jobs", {"kind": "undo", "host": b["host"]})
+                self.assertEqual(self.wait(started["id"])["state"], "done")
+            self.assertFalse(beat.exists())
+        finally:
+            server2.shutdown()
+            server2.server_close()
+
+    def test_receiving_can_be_stopped(self):
+        if app.net.available():
+            self.skipTest("Wi-Fi moves need Python 3.13 or newer")
+        local = functools.partial(rm.receive_move, host="127.0.0.1", port=0, discover=False)
+        with mock.patch.object(rm, "receive_move", local), as_home(self.tmp):
+            status, receiving = self.request("POST", "/api/jobs", {"kind": "receive"})
+            p = self.wait(receiving["id"], until=lambda v: (v["progress"] or {}).get("code"))["progress"]
+            self.request("POST", f"/api/jobs/{receiving['id']}/cancel", {})
+            self.assertEqual(self.wait(receiving["id"])["state"], "cancelled")
+        with self.assertRaises(app.net.NotReceiving):   # and it stopped listening
+            app.net.connect("127.0.0.1", p["code"], port=p["port"], timeout=2)
 
     def test_pack_then_unpack_and_repair_through_the_app(self):
         sys.path.insert(0, str(Path(__file__).resolve().parent))

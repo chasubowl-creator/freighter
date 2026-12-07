@@ -5,7 +5,8 @@ _Freighter app: Freighter in your web browser. Start it with `freighter app`.
 It runs a small web server that only this computer can reach (127.0.0.1, a random port) and opens the
 browser on it. Every request must carry a secret that's only in the address the browser was opened with,
 and requests from other websites are refused, so a web page can't drive Freighter behind your back.
-Nothing leaves your computer. Needs only Python 3.8+.
+Nothing goes online. A Wi-Fi move (issue #51) goes straight to your other computer, encrypted, and only while
+its Send or Receive screen is open. Needs only Python 3.8+ (Wi-Fi moves: 3.13+, which the downloads have).
 """
 
 import argparse
@@ -28,6 +29,7 @@ from urllib.parse import parse_qs, quote_plus, urlsplit
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import crate  # noqa: E402
 import freighter as rm  # noqa: E402
+import freighter_net as net  # noqa: E402
 import manifest as rs  # noqa: E402
 import plugin_catalog as pcat  # noqa: E402
 from freighter_version import __version__  # noqa: E402
@@ -182,11 +184,28 @@ def job_unpack(job):
     p = job.params
     rm.LAST.pop("unpack", None)
     rm.cmd_unpack(argparse.Namespace(bundle=p["bundle"], dest_for=[], keep_together=bool(p.get("keep_together")),
-                                     anyway=bool(p.get("anyway"))))
+                                     anyway=bool(p.get("anyway")), move=bool(p.get("move"))))
     rm.report_progress("Repairing projects", 0, 0)
     repair = rm.repair_projects()
     return {"unpack": rm.LAST.get("unpack"), "repair": dict(repair, missing=repair["missing"][:100],
                                                             missing_count=len(repair["missing"]))}
+
+
+def job_send(job):
+    """Send this computer's move over Wi-Fi to the new computer (issue #51), leaving out what was unticked."""
+    p = job.params
+    rm.LAST.pop("send", None)
+    rm.cmd_send(argparse.Namespace(to=p["to"], code=p["code"], include=list(p.get("include", [])),
+                                   skip=list(p.get("skip", [])), include_programs=False,
+                                   since=p.get("since"), until=p.get("until")))
+    return rm.LAST.get("send")
+
+
+def job_receive(job):
+    """Wait for the old computer and save what it sends (issue #51). While waiting, the job's progress carries the
+    code, this computer's name and its addresses, for the page to show."""
+    bundle = rm.receive_move()
+    return {"bundle": rm.bundle_summary(bundle)}
 
 
 # where to get each maker's plugins (their own site; installers often come through the maker's app)
@@ -415,7 +434,7 @@ def range_param(body):
 
 def clean_params(kind, body):
     """The options a job may take, checked. Returns (params, error)."""
-    if kind in ("move_list", "pack", "rehearse"):
+    if kind in ("move_list", "pack", "rehearse", "send"):
         rng, problem = range_param(body)
         if problem:
             return None, problem
@@ -427,6 +446,16 @@ def clean_params(kind, body):
 
 
 def clean_job_params(kind, body):
+    if kind == "send":
+        to, code = body.get("to"), body.get("code")
+        skip, include = body.get("skip", []), folders_param(body.get("include"))
+        if not isinstance(to, str) or not net.parse_address(to):
+            return None, "Choose the new computer, or type the address it shows."
+        if not net.normalize_code(code):
+            return None, "Type the 8-character code the new computer shows, like K7QM-4XPA."
+        if not isinstance(skip, list) or not all(isinstance(x, str) for x in skip) or include is None:
+            return None, "bad request"
+        return {"to": to.strip(), "code": net.normalize_code(code), "skip": skip, "include": include}, None
     if kind == "pack":
         to = body.get("to")
         skip, include = body.get("skip", []), folders_param(body.get("include"))
@@ -445,7 +474,7 @@ def clean_job_params(kind, body):
         if not isinstance(b, str) or not (typed_folder(b) / "manifest.json").is_file():
             return None, "That isn't a Freighter bundle (it has no manifest.json)."
         return {"bundle": str(typed_folder(b)), "keep_together": bool(body.get("keep_together")),
-                "anyway": bool(body.get("anyway"))}, None
+                "anyway": bool(body.get("anyway")), "move": bool(body.get("move"))}, None
     if kind in ("crate_preview", "crate_build"):
         folders, by = body.get("folders"), body.get("by", "genre")
         if not isinstance(folders, list) or not folders or len(folders) > 20 or \
@@ -582,6 +611,7 @@ def job_selftest(job):
 
 
 JOBS = {"selftest": job_selftest, "move_list": job_move_list, "plugins": job_plugins, "pack": job_pack, "unpack": job_unpack,
+        "send": job_send, "receive": job_receive,
         "readiness": job_readiness, "repair": job_repair, "undo": job_undo,
         "rehearse": job_rehearse, "rehearse_cleanup": job_rehearse_cleanup, "verify": job_verify,
         "health": job_health,
@@ -683,7 +713,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send(200, rm.check_for_update())
         if url.path == "/api/home":
             # what's already on this computer: unpacks that can be repaired or undone, rehearsals to delete
-            return self.send(200, {"unpacks": rm.earlier_unpacks(), "rehearsals": leftover_rehearsals()})
+            return self.send(200, {"unpacks": rm.earlier_unpacks(), "rehearsals": leftover_rehearsals(),
+                                   "received": rm.received_bundles()})
+        if url.path == "/api/peers":
+            # computers on this network with Freighter's Receive screen open (a broadcast, about 1.5 seconds)
+            why = net.available()
+            return self.send(200, {"available": why is None, "why": why, "os": rm.THIS_OS,
+                                   "peers": net.find_receivers() if why is None else []})
         if url.path == "/api/rehearsal":
             # where a rehearsal would go by default, the room there, and rehearsals still taking up space
             default = rm.rehearsal_folder()
@@ -754,7 +790,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             rm.LAST.pop("unpack_preview", None)
             try:
                 rm.cmd_unpack(argparse.Namespace(bundle=params["bundle"], dest_for=[], preview=True,
-                                                 keep_together=params["keep_together"]))
+                                                 keep_together=params["keep_together"], move=params["move"]))
             except SystemExit as e:
                 return self.send(400, {"error": str(e.code)})
             return self.send(200, {"plan": rm.LAST.get("unpack_preview", [])})

@@ -36,6 +36,10 @@ button.link{background:none;border:none;color:var(--blue);padding:0}
 @keyframes slide{0%{margin-left:-30%}100%{margin-left:100%}}
 .log{color:var(--muted);font-size:12.5px;white-space:pre-wrap;max-height:130px;overflow:auto}
 .big{font-size:34px;font-weight:700}.muted{color:var(--muted)}
+.codebox{background:var(--night);color:#fff;padding:18px 20px;margin:4px 0 14px;border-left:6px solid var(--go)}
+.codebox .muted{color:#aab3c0}.code{font:700 44px/1.1 var(--mono);letter-spacing:.12em;color:var(--lime);margin:4px 0 6px}
+input.code-in[type=text]{font:700 26px var(--mono);letter-spacing:.14em;text-transform:uppercase;flex:0 1 15ch;width:15ch;min-width:0}
+@media (max-width:600px){.code{font-size:34px}}
 table{width:100%;border-collapse:collapse;font-size:14px}
 th,td{text-align:left;padding:8px 6px;border-bottom:1px solid var(--line);vertical-align:top}
 th{color:var(--muted);font-weight:500;font-size:12.5px}th.num{text-align:right}td.num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
@@ -269,7 +273,7 @@ details.allb summary{font:700 12.5px var(--mono);text-transform:uppercase;letter
 <button id="quit" title="Stop Freighter">quit</button><span class="win-dots" aria-hidden="true"><i></i><i></i><i></i></span></div>
 <main id="view"></main>
 <div class="statusbar"><span class="st"><span class="ready-t">Ready</span><span class="busy-t">Working…</span></span>
-<span>nothing leaves this computer</span><span class="sp"></span>
+<span>nothing goes online</span><span class="sp"></span>
 <a href="https://unsplash.com/photos/eNjvb3dAtnY" target="_blank" rel="noopener noreferrer">photo: Shai Pal / Unsplash</a></div>
 </div>
 <script>
@@ -346,17 +350,20 @@ async function runJob(kind, params, head, render, opts) {
   const stage = el("div", {class: "stage"});   // "Step 2 of 4: …" for commands with stages (the rehearsal)
   const label = el("div", {class: "muted"}, "Starting…");
   const log = el("div", {class: "log mono"});
-  const cancel = el("button", {}, "Cancel");
-  const box = el("div", {class: "panel"}, stage, label, bar, log, opts.noCancel ? null : el("div", {class: "row"}, cancel));
+  const cancel = el("button", {}, opts.cancelLabel || "Cancel");
+  const extra = el("div");   // what a job shows besides its bar (the receive code)
+  const hint = el("div", {class: "muted small"});
+  const box = el("div", {class: "panel"}, stage, extra, label, bar, hint, log, opts.noCancel ? null : el("div", {class: "row"}, cancel));
   show(...head, box);
   document.body.classList.add("busy");   // the courier carries crates while this runs
-  try { return await watchJob(kind, params, head, render, opts, {bar, stage, label, log, cancel, box}); }
+  try { return await watchJob(kind, params, head, render, opts, {bar, stage, label, log, cancel, box, extra, hint}); }
   finally { document.body.classList.remove("busy"); }
 }
 
 async function watchJob(kind, params, head, render, opts, ui) {
-  const {bar, stage, label, log, cancel, box} = ui;
-  let id;
+  const {bar, stage, label, log, cancel, box, extra, hint} = ui;
+  const SIZED = ["Copying", "Checking", "Sending", "Receiving", "Moving"];
+  let id, first = null;
   try { id = (await api("/api/jobs", Object.assign({kind}, params || {}))).id; }
   catch (e) { label.replaceChildren(el("span", {class: "err"}, e.message)); cancel.remove(); return; }
   cancel.onclick = () => { cancel.disabled = true; cancel.textContent = "Stopping…"; api(`/api/jobs/${id}/cancel`, {}); };
@@ -369,8 +376,16 @@ async function watchJob(kind, params, head, render, opts, ui) {
       const p = j.progress, pct = p.total ? Math.min(100, 100 * p.done / p.total) : 0;
       bar.classList.toggle("indef", !p.total);
       bar.firstChild.style.width = pct.toFixed(1) + "%";
+      if (opts.progress && extra) opts.progress(p, extra);
+      if ((p.label === "Sending" || p.label === "Receiving") && hint) {   // slow Wi-Fi: say a cable helps
+        const now = Date.now() / 1000;
+        if (!first || p.done < first.done) first = {t: now, done: p.done};
+        const rate = (p.done - first.done) / Math.max(1, now - first.t);
+        hint.textContent = now - first.t > 20 && rate < 10e6 && p.done < p.total
+          ? `About ${size(rate)} a second. A network cable (between the computers, or from each to the router) is much faster than Wi-Fi; plug one in any time.` : "";
+      }
       label.textContent = !p.total ? p.label + "…" :
-        (p.label === "Copying" || p.label === "Checking" ? `${p.label}: ${pct.toFixed(0)}% (${size(p.done)} of ${size(p.total)}` +
+        (SIZED.includes(p.label) ? `${p.label}: ${pct.toFixed(0)}% (${size(p.done)} of ${size(p.total)}` +
           (p.files_total ? `, ${p.files.toLocaleString()} of ${plural(p.files_total, "file")}` : "") + ")" +
           (p.eta != null && p.done < p.total ? ` · ${timeLeft(p.eta)} left` : "") : `${p.label}: ${pct.toFixed(0)}%`);
     } else if (j.log.length) label.textContent = j.log[j.log.length - 1];
@@ -384,7 +399,7 @@ async function watchJob(kind, params, head, render, opts, ui) {
       j.crash ? el("div", {class: "row"},
         el("a", {class: "btn", href: document.querySelector("a.hdr").href, target: "_blank", rel: "noopener noreferrer"}, "Report this problem"),
         el("button", {onclick: () => api(`/api/jobs/${id}/open`, {file: "crash"}).catch(() => {})}, "Show the file")) : null,
-      el("div", {class: "row"}, el("button", {onclick: () => runJob(kind, params, head, render, opts)}, "Try again"),
+      el("div", {class: "row"}, el("button", {onclick: () => opts.retry ? opts.retry() : runJob(kind, params, head, render, opts)}, "Try again"),
         el("button", {onclick: home}, "Home"))].filter(Boolean));
     return;
   }
@@ -486,13 +501,15 @@ function home() {
   api("/api/home").then(r => here.replaceChildren(...onThisComputer(r))).catch(() => {});
   show(
     el("h1", {}, "Move your studio to a new computer."),
-    el("p", {class: "sub"}, "Projects, presets and every sample your projects use. Freighter never changes your original files, and nothing leaves your computer."),
+    el("p", {class: "sub"}, "Projects, presets and every sample your projects use. Freighter never changes your original files, and nothing goes online: a Wi-Fi move goes straight to your other computer, encrypted."),
     el("div", {class: "cards"},
-      card("old computer", "Pack your FL Studio and Ableton folders, projects and the samples they use onto a drive. Or rehearse the whole move here first.",
-        el("button", {class: "primary", onclick: () => moveList("pack")}, "Start packing"),
+      card("old computer", "Send your FL Studio and Ableton folders, projects and the samples they use to the new computer over Wi-Fi, or pack them onto a drive. Or rehearse the whole move here first.",
+        el("button", {class: "primary", onclick: () => moveList("send")}, "Send over Wi-Fi"),
+        el("button", {onclick: () => moveList("pack")}, "Pack onto a drive"),
         el("button", {onclick: () => moveList("rehearse")}, "Rehearse first")),
-      card("new computer", "Unpack a bundle from the drive, put everything where it belongs, and repair your projects.",
-        el("button", {class: "primary", onclick: pickBundle}, "Start unpacking"),
+      card("new computer", "Receive from the old computer over Wi-Fi, or unpack a bundle from a drive. Everything goes where it belongs and your projects are repaired.",
+        el("button", {class: "primary", onclick: receive}, "Receive over Wi-Fi"),
+        el("button", {onclick: pickBundle}, "Unpack from a drive"),
         el("button", {onclick: projectHealth}, "Check my projects")),
       card("plugins", "See which plugins your projects need, and which to install first on this computer.",
         el("button", {class: "primary", onclick: readiness}, "Check my plugins"),
@@ -539,8 +556,14 @@ function selfCheck() {
 
 /* Unpacks that can still be repaired or undone, and rehearsals still taking up space: they outlast the app. */
 function onThisComputer(r) {
-  if (!r.unpacks.length && !r.rehearsals.length) return [];
+  const received = r.received || [];
+  if (!r.unpacks.length && !r.rehearsals.length && !received.length) return [];
   return [el("h2", {}, "On this computer"), el("ul", {class: "plain"},
+    received.map(b => el("li", {},   // arrived over Wi-Fi and not unpacked yet: it takes up space (issue #51)
+      el("b", {}, `Received from ${b.host}`),
+      el("span", {class: "muted"}, ` · ${size(b.bytes)} · ${b.problems.length ? "not all of it arrived yet" : "ready to unpack"}`),
+      el("div", {class: "muted mono small"}, b.path),
+      el("div", {class: "row"}, el("button", {class: "small", onclick: () => confirmUnpack(b)}, "Unpack it")))),
     r.unpacks.map(u => el("li", {},
       el("b", {}, `Unpacked from ${u.host}`), el("span", {class: "muted"}, ` · ${when(u.when)} · ${plural(u.files, "file")}`),
       el("div", {class: "row"}, el("button", {class: "small", onclick: repairAgain}, "Repair projects again"),
@@ -554,13 +577,15 @@ function onThisComputer(r) {
 /* ---------- old computer: 1 what moves, 2 pick a drive, 3 pack ---------- */
 const OLD_STEPS = ["What moves", "Pick a drive", "Pack"];
 const REH_STEPS = ["What moves", "Where", "Rehearse"];
+const SEND_STEPS = ["What moves", "Pick the computer", "Send"];
+function stepNames(mode) { return mode === "rehearse" ? REH_STEPS : mode === "send" ? SEND_STEPS : OLD_STEPS; }
 let move = null;   // {items, total, skip:Set, mode:"pack"|"rehearse", ...}
 
 function moveList(mode, range) {   // range: {since: "2024-03", until: "2026-03"} for a time-range move (issue #76)
   const reh = mode === "rehearse";
-  runJob("move_list", range || {}, [backTo(home), steps(reh ? REH_STEPS : OLD_STEPS, 0), el("h1", {}, reh ? "Rehearse a move" : "What a move would take"),
+  runJob("move_list", range || {}, [backTo(home), steps(stepNames(mode), 0), el("h1", {}, reh ? "Rehearse a move" : "What a move would take"),
     el("p", {class: "sub"}, range ? "Looking for the projects saved in that time, and the kits they use…" : "Looking through your music folders and every project for the files they use…")], (r) => {
-    move = Object.assign(r, {skip: new Set(), include: new Set(), mode: reh ? "rehearse" : "pack", rangeParams: range || null});
+    move = Object.assign(r, {skip: new Set(), include: new Set(), mode: mode === "rehearse" || mode === "send" ? mode : "pack", rangeParams: range || null});
     chooseItems();
   });
 }
@@ -614,13 +639,14 @@ function chooseItems() {
   const r = move;
   const totalEl = el("div", {class: "big"});
   const countEl = el("div", {class: "muted"});
-  const reh = r.mode === "rehearse";
-  const next = el("button", {class: "primary", onclick: reh ? rehearseWhere : pickDrive}, reh ? "Next: where to rehearse" : "Next: pick a drive");
+  const reh = r.mode === "rehearse", wifi = r.mode === "send";
+  const next = el("button", {class: "primary", onclick: reh ? rehearseWhere : wifi ? pickComputer : pickDrive},
+    reh ? "Next: where to rehearse" : wifi ? "Next: pick the new computer" : "Next: pick a drive");
   const refresh = () => {
     const chosen = r.items.filter(it => !r.skip.has(it.id)).length + r.include.size;
     totalEl.textContent = size(chosenBytes());
     countEl.textContent = `${plural(chosen, "folder")} of ${r.items.length + optional().length} chosen. ` +
-      (reh ? "A rehearsal needs about twice this much free space." : "Your drive needs at least this much free space.");
+      (reh ? "A rehearsal needs about twice this much free space." : wifi ? "The new computer needs at least this much free space." : "Your drive needs at least this much free space.");
     next.disabled = !chosen;
   };
   const itemRow = (it) => {
@@ -652,7 +678,7 @@ function chooseItems() {
     el("div", {class: "muted"}, "For example FL Studio's or Ableton's own sounds. Installing those programs on the new computer brings them back.")));
   if (r.left_behind) notes.push(note("", `${plural(r.left_behind, "program or installer", "programs or installers")} will be left behind`,
     el("div", {class: "muted"}, "Reinstall software from its maker. Installers tucked into sample folders are a common way malware spreads.")));
-  show(backTo(home), steps(reh ? REH_STEPS : OLD_STEPS, 0), el("h1", {}, reh ? "What the rehearsal moves" : "What a move would take"),
+  show(backTo(home), steps(stepNames(r.mode), 0), el("h1", {}, reh ? "What the rehearsal moves" : wifi ? "What to send" : "What a move would take"),
     el("div", {class: "panel"}, totalEl, countEl),
     rangePanel(r),
     reh ? null : el("p", {class: "muted small"}, "First time? ",
@@ -713,6 +739,116 @@ async function pickDrive() {
     "No external drive found yet. Plug in the drive you'll carry to the new computer, then choose Look again."));
 }
 
+/* ---------- Wi-Fi moves (issue #51): the old computer sends, the new one receives ---------- */
+async function pickComputer() {
+  const need = chosenBytes();
+  const list = el("div", {class: "choices"}, el("p", {class: "muted"}, "Looking for the new computer on this network…"));
+  const other = el("input", {type: "text", class: "mono", placeholder: "Or type the address it shows, e.g. 192.168.1.20"});
+  const otherMsg = el("div", {class: "muted small"});
+  let thisOs = null;
+  show(backTo(chooseItems), steps(SEND_STEPS, 1), el("h1", {}, "Pick the new computer"),
+    el("p", {class: "sub"}, `On the new computer, open Freighter and choose Receive over Wi-Fi. It needs about ${size(need)} free.`),
+    list,
+    el("h2", {}, "Not listed?"),
+    el("p", {class: "muted"}, "Both computers need to be on the same network (not a guest Wi-Fi), with any VPN turned off. Or type the address the new computer shows:"),
+    el("div", {class: "row"}, other, el("button", {onclick: () => {
+      const a = other.value.trim();
+      otherMsg.textContent = "";
+      if (!/^[A-Za-z0-9.\-:\[\]%]+$/.test(a)) { otherMsg.textContent = "Type it as the new computer shows it, like 192.168.1.20."; return; }
+      enterCode({name: a, address: a, port: null}, thisOs);
+    }}, "Use this address")), otherMsg,
+    el("div", {class: "row actions"}, el("button", {onclick: pickComputer}, "Look again")));
+  let r;
+  try { r = await api("/api/peers"); } catch (e) { list.replaceChildren(el("p", {class: "err"}, e.message)); return; }
+  thisOs = r.os;
+  if (!r.available) { list.replaceChildren(note("bad", "This copy of Freighter can't make Wi-Fi moves", el("div", {class: "muted"}, r.why))); return; }
+  const osName = (o) => o === "windows" ? "Windows" : o === "mac" ? "Mac" : "Computer";
+  list.replaceChildren(...(r.peers.length ? r.peers.map(p => el("button", {class: "choice", onclick: () => enterCode(p, thisOs)},
+      el("div", {class: "choice-title"}, p.name),
+      el("div", {class: "muted"}, `${osName(p.os)} · ${p.address}` + (p.version ? ` · Freighter ${p.version}` : "")))) :
+    [el("p", {class: "muted"}, "No computer is receiving yet. On the new computer, choose Receive over Wi-Fi and leave that screen open, then choose Look again.")]));
+}
+
+function enterCode(p, thisOs) {
+  const code = el("input", {type: "text", class: "mono code-in", maxlength: 12, placeholder: "K7QM-4XPA", autocomplete: "off", spellcheck: false});
+  const go = el("button", {class: "primary", disabled: true}, "Send");
+  const clean = () => code.value.toUpperCase().replace(/[\s\-_.]/g, "").replace(/O/g, "0").replace(/[IL]/g, "1");
+  const ok = () => /^[0-9A-HJKMNP-TV-Z]{8}$/.test(clean());
+  code.oninput = () => { go.disabled = !ok(); };
+  code.onkeydown = (e) => { if (e.key === "Enter" && ok()) send(p, clean(), thisOs); };
+  go.onclick = () => send(p, clean(), thisOs);
+  const plugins = move.items.filter(it => it.plugin_files && !move.skip.has(it.id)).length;
+  show(backTo(pickComputer), steps(SEND_STEPS, 1), el("h1", {}, `Send to ${p.name}`),
+    el("div", {class: "panel"},
+      el("div", {}, el("b", {}, size(chosenBytes())), " from this computer to ", el("b", {}, p.name)),
+      el("div", {class: "muted mono small"}, p.port && p.port !== 47321 ? `${p.address}:${p.port}` : p.address)),
+    el("h2", {}, "Type the code the new computer shows"),
+    el("div", {class: "row"}, code),
+    plugins && p.os && thisOs && p.os !== thisOs ? note("", "Plugins stay here",
+      el("div", {class: "muted"}, `The ${plural(plugins, "plugin folder")} you ticked only ${plugins === 1 ? "works" : "work"} on this kind of computer, so ${plugins === 1 ? "it isn't" : "they aren't"} sent. The new computer lists ${plugins === 1 ? "it" : "them"} to install.`)) : null,
+    el("p", {class: "muted"}, "The connection is encrypted with this code and goes straight to the new computer, never through the internet. Keep both computers plugged in, with their lids open. If it stops, send again: it carries on where it stopped."),
+    el("div", {class: "row actions"}, go));
+  code.focus();
+}
+
+function send(p, code, thisOs) {
+  const to = p.port ? `${p.address}:${p.port}` : p.address;
+  runJob("send", Object.assign({to, code, skip: [...move.skip], include: [...move.include]}, move.rangeParams || {}),
+    [steps(SEND_STEPS, 2), el("h1", {}, `Sending to ${p.name}`), el("p", {class: "sub"}, "Encrypted, straight to the new computer. Every file is checked as it arrives.")],
+    (r) => sent(r),
+    {cancelled: "Stopped. Your files are safe; send again and it carries on where it stopped.", retry: () => enterCode(p, thisOs)});
+}
+
+function sent(r) {
+  show(steps(SEND_STEPS, 3), el("h1", {}, r.errors ? "Sent, with problems" : "Sent"),
+    el("div", {class: "panel"}, el("div", {class: "big"}, size(r.bytes)),
+      el("div", {class: "muted"}, `${plural(r.files, "file")} in ${plural(r.items, "folder")} arrived on ${r.to}, each checked.`),
+      r.plugin_scan ? el("div", {class: "muted small"}, r.plugin_scan) : null),
+    r.errors ? note("bad", `${plural(r.errors, "file")} couldn't be sent`,
+      el("div", {class: "muted"}, "They're listed in pack-errors.txt on the new computer. Send again to retry; everything else is kept.")) : null,
+    r.missing ? note("", `${plural(r.missing, "sample")} ${r.missing === 1 ? "was" : "were"} already missing on this computer`,
+      el("div", {class: "muted"}, "Listed in already-missing.txt on the new computer.")) : null,
+    r.plugins_other_os ? note("", `${plural(r.plugins_other_os, "plugin folder")} stayed here`,
+      el("div", {class: "muted"}, "They only work on this kind of computer. The new computer lists them to install.")) : null,
+    (r.plugins_not_copied || []).length ? note("", `${plural(r.plugins_not_copied.length, "plugin")} not copied, for safety`,
+      el("div", {class: "muted"}, "Install a fresh copy of each from its maker on the new computer."),
+      el("ul", {}, r.plugins_not_copied.map(x => el("li", {}, x)))) : null,
+    el("h2", {}, "Next, on the new computer"),
+    el("p", {}, "It goes straight to Unpack and repair. One click there, and your projects open with their samples."),
+    el("h2", {}, "Before you wipe or sell this computer"),
+    el("p", {class: "muted"}, "Free up your plugin licenses so they can move with you:"),
+    licenseList(),
+    note("", "Keep this computer as it is for now",
+      el("div", {class: "muted"}, "Don't wipe or sell it until your projects open and play on the new one. Your files here weren't changed.")),
+    el("div", {class: "row actions"}, el("button", {onclick: home}, "Home")));
+}
+
+const RECV_STEPS = ["Receive", "Unpack and repair", "Done"];
+function receive() {
+  const win = navigator.platform.startsWith("Win");
+  const tips = el("details", {}, el("summary", {}, "If the old computer can't find this one"),
+    el("ul", {},
+      el("li", {}, win ? "If Windows asks whether Freighter may use networks, tick Private networks and choose Allow. If your Wi-Fi is set to Public, set it to Private (Settings → Network & internet → Wi-Fi → your network)."
+        : "If macOS asks whether Freighter may accept incoming connections, choose Allow."),
+      el("li", {}, "Both computers on the same network: not a guest Wi-Fi, and any VPN turned off."),
+      el("li", {}, "A security app with its own firewall (Norton, Bitdefender, McAfee…) may need to allow Freighter too."),
+      el("li", {}, "Or type this computer's address on the old one (shown above).")));
+  runJob("receive", {}, [backTo(home), steps(RECV_STEPS, 0), el("h1", {}, "Receive from the old computer"),
+      el("p", {class: "sub"}, "Keep this screen open. On the old computer, choose Send over Wi-Fi, pick this computer and type the code. Keep both computers plugged in, with their lids open."), tips],
+    (r) => r.bundle ? confirmUnpack(r.bundle) : home(),
+    {cancelLabel: "Stop receiving",
+     cancelled: "Stopped receiving. Anything that already arrived is kept: receive again and the old computer carries on where it stopped.",
+     progress: (p, box) => {
+       if (p.label !== "Waiting for the old computer") { if (box.firstChild) { box.replaceChildren(); delete box.dataset.code; } return; }
+       const where = (p.addresses || []).map(a => p.port !== 47321 ? `${a}:${p.port}` : a).join(", ");
+       if (box.dataset.code === p.code) return;
+       box.dataset.code = p.code;
+       box.replaceChildren(el("div", {class: "codebox"},
+         el("div", {class: "muted small"}, "Code for the old computer"), el("div", {class: "code"}, p.code),
+         el("div", {class: "muted"}, `This computer: ${p.name}` + (where ? ` · ${where}` : ""))));
+     }});
+}
+
 function driveWarning(d, need) {
   const fs = (d.fs || "").toLowerCase();
   if (d.free < need) return {block: true, text: `Not enough room: needs ${size(need)}.`};
@@ -769,7 +905,7 @@ function packed(r, d) {
       : "Eject it first (the eject button next to it in Finder), so every file is fully written."),
     el("h2", {}, "Next, on the new computer"),
     el("ol", {}, el("li", {}, "Install FL Studio or Ableton, and Freighter."),
-      el("li", {}, "Plug in this drive, open Freighter and choose ", el("b", {}, "Start unpacking"), "."),
+      el("li", {}, "Plug in this drive, open Freighter and choose ", el("b", {}, "Unpack from a drive"), "."),
       el("li", {}, "Freighter repairs your projects and shows which plugins to install first.")),
     note("", "Keep this computer as it is for now",
       el("div", {class: "muted"}, "Don't wipe or sell it until your projects open and play on the new one. Your files here weren't changed.")),
@@ -938,19 +1074,21 @@ function confirmUnpack(b) {
   const where = el("div", {}, el("p", {class: "muted"}, "Working out where everything goes…"));
   const preview = async () => {
     try {
-      const r = await api("/api/unpack-preview", {bundle: b.path, keep_together: together});
+      const r = await api("/api/unpack-preview", {bundle: b.path, keep_together: together, move: !!b.received});
       where.replaceChildren(el("table", {}, el("thead", {}, el("tr", {}, el("th", {}, "What"), el("th", {class: "num"}, "Size"), el("th", {}, "Goes to"))),
         el("tbody", {}, r.plan.map(x => el("tr", {}, el("td", {}, x.label), el("td", {class: "num"}, x.files || !x.note ? size(x.bytes) : ""),
           el("td", {}, el("div", {class: "mono path"}, x.dest), x.note ? el("div", {class: "muted small"}, x.note) : null))))));
     } catch (e) { where.replaceChildren(el("p", {class: "err"}, e.message)); }
   };
   const go = el("button", {class: "primary", disabled: !!b.problems.length, onclick: () => unpack(b, together, anyway)}, "Unpack and repair");
-  const parts = [backTo(pickBundle), steps(NEW_STEPS, 0), el("h1", {}, `Unpack from ${b.host}`),
+  const parts = [backTo(b.received ? home : pickBundle), steps(b.received ? RECV_STEPS : NEW_STEPS, b.received ? 1 : 0), el("h1", {}, `Unpack from ${b.host}`),
+    b.received ? el("p", {class: "sub"}, "Everything arrived over Wi-Fi and was checked. Unpacking moves it into place, so it takes no extra space.") : null,
     b.range ? el("p", {class: "sub"}, `The projects saved ${rangeText(b.range)}, with the kits they use.`) : null,
     el("div", {class: "muted mono small"}, b.path)];
   if (b.problems.length) parts.push(note("bad", "This bundle isn't finished",
     el("ul", {}, b.problems.map(p => el("li", {}, p))),
-    el("div", {class: "muted"}, "Best: on the old computer, start packing onto this drive again; it picks up where it stopped."),
+    el("div", {class: "muted"}, b.received ? "Best: on the old computer, send again; it carries on where it stopped."
+      : "Best: on the old computer, start packing onto this drive again; it picks up where it stopped."),
     el("label", {}, el("input", {type: "checkbox", onchange: (e) => { anyway = e.target.checked; go.disabled = !anyway; }}),
       " The old computer is gone: unpack what's there anyway")));
   if (b.same_os) parts.push(el("div", {class: "panel"},
@@ -968,8 +1106,10 @@ function confirmUnpack(b) {
 }
 
 function unpack(b, together, anyway) {
-  runJob("unpack", {bundle: b.path, keep_together: together, anyway},
-    [steps(NEW_STEPS, 1), el("h1", {}, "Unpacking"), el("p", {class: "sub"}, "Copying every file into place, checking it against the original, then repairing your projects.")],
+  runJob("unpack", {bundle: b.path, keep_together: together, anyway, move: !!b.received},
+    [steps(b.received ? RECV_STEPS : NEW_STEPS, 1), el("h1", {}, "Unpacking"), el("p", {class: "sub"}, b.received
+      ? "Moving every file into place (no second copy), then repairing your projects."
+      : "Copying every file into place, checking it against the original, then repairing your projects.")],
     unpacked, {cancelled: "Stopped. Start unpacking again and it skips what's already in place."});
 }
 
