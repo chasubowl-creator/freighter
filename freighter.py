@@ -2511,9 +2511,9 @@ def receive_move(into=None, port=net.PORT, code=None, host="", ready=None, wait=
         print(f"On the old computer, choose Send and type this code:  {net.show_code(listener.code)}")
         print("If Windows or macOS asks whether Freighter may use the network, allow it (private networks).",
               flush=True)
-        print("(Chose Cancel or Deny there? " + ("Windows Security → Firewall & network protection → Allow an app "
+        print("(Chose Cancel or Deny there? " + ("Windows Security > Firewall & network protection > Allow an app "
               "through firewall: tick Private next to freighter.)" if THIS_OS == "windows" else
-              "System Settings → Network → Firewall → Options: allow freighter.)"), flush=True)
+              "System Settings > Network > Firewall > Options: allow freighter.)"), flush=True)
         if ready:
             ready(info())
 
@@ -5797,7 +5797,18 @@ def cmd_app(args):
     return app.run()
 
 
+def safe_console():
+    """Printing never stops Freighter. Windows output sent to a file or a pipe (CI, `> log.txt`) uses an old code
+    page without characters like the arrow, or many sample names' letters: those print as "?" instead of crashing."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="replace")
+        except (AttributeError, ValueError, OSError):   # no console at all, or one that can't be changed
+            pass
+
+
 def main():
+    safe_console()
     ap = argparse.ArgumentParser(description="Move a music setup between computers.",
                                  formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
     ap.add_argument("--version", action="version", version=f"Freighter {__version__}")

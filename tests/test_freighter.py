@@ -1927,6 +1927,21 @@ class NetworkMove(TempDirCase):
         self.assertTrue([r for r in rels if r.endswith("vox.wav")], "the other files arrived")
 
 
+class Console(unittest.TestCase):
+    def test_a_character_the_console_cant_show_never_crashes(self):
+        """Windows output sent to a pipe or file uses an old code page (cp1252): no arrows, no Japanese names."""
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); import freighter as rm\n"
+                "if sys.argv[2] == 'safe': rm.safe_console()\n"
+                "print('Kick \u2192 \u30ad\u30c3\u30af.wav')")
+        env = dict(os.environ, PYTHONIOENCODING="cp1252")
+        env.pop("PYTHONUTF8", None)
+        run = lambda how: subprocess.run([sys.executable, "-c", code, str(ROOT), how], env=env, capture_output=True)
+        self.assertNotEqual(run("as-before").returncode, 0, "without it, printing crashes")
+        r = run("safe")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.strip(), b"Kick ? ???.wav")
+
+
 @unittest.skipUnless(net.available() is None, "Wi-Fi moves need Python 3.13 or newer")
 class WifiSelfCheck(unittest.TestCase):
     def test_the_self_check_makes_a_wifi_move(self):
