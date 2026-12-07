@@ -33,6 +33,7 @@ BUFFER = 1 << 20         # small messages and small files are sent in batches of
 PROGRESS_STEP = 8 << 20  # inside a file, progress (and Cancel) about every 8 MiB
 MAX_WRONG = 5            # wrong codes in a row before the receiver makes a new code
 TIMEOUT = 300            # seconds without a word before the connection counts as dropped
+POLL = 0.5               # a waiting read checks this often whether it was cut off (abort)
 PROBE = b"FREIGHTER? 1"
 ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"   # Crockford's base 32: no I, L, O or U to misread
 CODE_LEN = 8
@@ -141,14 +142,15 @@ class Channel:
 
     def __init__(self, sock, peer, on_close=None):
         self.sock, self.peer, self._on_close, self.closed = sock, peer, on_close, False
+        self._aborted = False
         try:
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
         except OSError:
             pass
-        sock.settimeout(TIMEOUT)
+        sock.settimeout(POLL)
         self._out = bytearray()
-        self._in = sock.makefile("rb", buffering=BUFFER)
+        self._in = bytearray()   # what arrived and hasn't been read yet
 
     # sending
     def _write(self, data):
@@ -160,8 +162,14 @@ class Channel:
             self._out += data
 
     def _send(self, data):
+        if self._aborted:
+            raise ConnectionLost()
         try:
-            self.sock.sendall(data)
+            self.sock.settimeout(TIMEOUT)   # a slow disk or Wi-Fi on the other side can hold a send up a while
+            try:
+                self.sock.sendall(data)
+            finally:
+                self.sock.settimeout(POLL)
         except (OSError, ValueError) as e:
             raise ConnectionLost() from e
 
@@ -214,12 +222,26 @@ class Channel:
 
     # receiving
     def _read(self, n):
-        try:
-            data = self._in.read(n)
-        except (OSError, ValueError) as e:
-            raise ConnectionLost() from e
-        if data is None or len(data) < n:
-            raise ConnectionLost()
+        """Exactly n bytes. Waits in short steps rather than one long one: on Windows, cutting a connection
+        (abort, from another thread) doesn't wake a read that's waiting on it, but this loop sees the flag."""
+        quiet_since = time.monotonic()
+        while len(self._in) < n:
+            if self._aborted:
+                raise ConnectionLost()
+            try:
+                data = self.sock.recv(256 << 10)
+            except socket.timeout:
+                if time.monotonic() - quiet_since > TIMEOUT:
+                    raise ConnectionLost() from None
+                continue
+            except (OSError, ValueError) as e:
+                raise ConnectionLost() from e
+            if not data:
+                raise ConnectionLost()
+            self._in += data
+            quiet_since = time.monotonic()
+        data = bytes(self._in[:n])
+        del self._in[:n]
         return data
 
     def recv_msg(self, expect=None):
@@ -266,7 +288,9 @@ class Channel:
         return h.hexdigest(), end, err
 
     def abort(self):
-        """Cut the connection from another thread: a read waiting on it ends with ConnectionLost."""
+        """Cut the connection from another thread: a read waiting on it ends with ConnectionLost (within POLL
+        seconds), and the other computer sees it close."""
+        self._aborted = True
         try:
             socket.socket.shutdown(self.sock, socket.SHUT_RDWR)
         except OSError:
@@ -280,11 +304,10 @@ class Channel:
             self.flush()
         except NetError:
             pass
-        for x in (self._in, self.sock):
-            try:
-                x.close()
-            except OSError:
-                pass
+        try:
+            self.sock.close()
+        except OSError:
+            pass
         if self._on_close:
             self._on_close()
 

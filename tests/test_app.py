@@ -351,7 +351,7 @@ class Server(unittest.TestCase):
             self.request("POST", f"/api/jobs/{receiving['id']}/cancel", {})
             self.assertEqual(self.wait(receiving["id"])["state"], "cancelled")
         with self.assertRaises(app.net.NotReceiving):   # and it stopped listening
-            app.net.connect("127.0.0.1", p["code"], port=p["port"], timeout=2)
+            app.net.connect("127.0.0.1", p["code"], port=p["port"])   # Windows takes ~2 s to refuse
 
     def test_pack_then_unpack_and_repair_through_the_app(self):
         sys.path.insert(0, str(Path(__file__).resolve().parent))
