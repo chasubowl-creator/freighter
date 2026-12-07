@@ -229,10 +229,26 @@ class Link(unittest.TestCase):
             net.connect("127.0.0.1", first, port=self.listener.port)   # the old code no longer works
         self.pair()                                                     # the new one does
 
-    def test_one_sender_at_a_time(self):
-        self.pair()
-        with self.assertRaises(net.Busy):
-            net.connect("127.0.0.1", self.listener.code, port=self.listener.port)
+    def test_a_new_connection_takes_over(self):
+        """After a Wi-Fi drop the old connection can look alive for minutes: sending again mustn't wait for it."""
+        client, server = self.pair()
+        got = {}
+
+        def wait_on_old():
+            try:
+                server.recv_msg()
+            except net.ConnectionLost:
+                got["lost"] = True
+            server.close()
+        t = threading.Thread(target=wait_on_old)
+        t.start()
+        client2, server2 = self.pair()
+        t.join(5)
+        self.assertTrue(got.get("lost"), "the old connection ends")
+        client2.send_msg("hello")
+        client2.flush()
+        self.assertEqual(server2.recv_msg()["t"], "hello")
+        self.assertIs(self.listener.current, server2)
 
     def test_after_a_drop_the_sender_can_come_back(self):
         client, server = self.pair()

@@ -27,7 +27,7 @@ PROTOCOL = 1             # bumped when the messages change: both computers must 
 PORT = 47321             # the receiver listens here (or on a free port, shown on its screen)
 DISCOVERY_PORT = 47320   # "who's receiving?" broadcasts on the home network
 IDENTITY = "freighter-1"
-MAX_MSG = 1 << 20        # no message (apart from file contents) is bigger than this
+MAX_MSG = 16 << 20       # no message (apart from file contents) is bigger than this
 CHUNK = 1 << 20
 BUFFER = 1 << 20         # small messages and small files are sent in batches of about this much
 PROGRESS_STEP = 8 << 20  # inside a file, progress (and Cancel) about every 8 MiB
@@ -52,7 +52,7 @@ class WrongCode(NetError):
                "tries it shows a new one).")
 
 
-class Busy(NetError):
+class Busy(NetError):   # not sent by this version (a new connection takes over), kept for later versions
     message = "That computer is already receiving from another computer. Wait for it to finish, then send again."
 
 
@@ -143,6 +143,7 @@ class Channel:
         self.sock, self.peer, self._on_close, self.closed = sock, peer, on_close, False
         try:
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
         except OSError:
             pass
         sock.settimeout(TIMEOUT)
@@ -264,6 +265,13 @@ class Channel:
             step(pending)
         return h.hexdigest(), end, err
 
+    def abort(self):
+        """Cut the connection from another thread: a read waiting on it ends with ConnectionLost."""
+        try:
+            socket.socket.shutdown(self.sock, socket.SHUT_RDWR)
+        except OSError:
+            pass
+
     def close(self):
         if self.closed:
             return
@@ -284,12 +292,13 @@ class Channel:
 # --------------------------------------------------------------------------- the receiving computer
 
 class Listener:
-    """The new computer, waiting for the old one. Listens only while it exists (the Receive screen is open),
-    takes one sender at a time, and answers anyone else with "busy". After 5 wrong codes in a row it makes a new
-    code and calls on_code(code), so the screen can show it."""
+    """The new computer, waiting for the old one. Listens only while it exists (the Receive screen is open) and
+    takes one sender at a time. A new connection with the right code takes over from the one before: after a
+    Wi-Fi drop the old connection can look alive for minutes, and only the person at the old computer has the
+    code. After 5 wrong codes in a row it makes a new code and calls on_code(code), so the screen can show it."""
 
     def __init__(self, host="", port=PORT, code=None, on_code=None):
-        self.on_code, self.wrong, self.active, self.closed = on_code, 0, False, False
+        self.on_code, self.wrong, self.current, self.closed = on_code, 0, None, False
         self._lock = threading.Lock()
         self._ready = queue.Queue()
         self._new_code(code)
@@ -317,16 +326,16 @@ class Listener:
                 continue
             threading.Thread(target=self._greet, args=(conn, addr), daemon=True).start()
 
+    @property
+    def active(self):
+        return self.current is not None
+
     def _greet(self, conn, addr):
         conn.settimeout(30)
         with self._lock:
-            busy = self.active
             salt, key = self.salt, self.key
         try:
-            conn.sendall(f"FREIGHTER {PROTOCOL} {salt.hex()} {'busy' if busy else 'ready'}\n".encode("ascii"))
-            if busy:
-                conn.close()
-                return
+            conn.sendall(f"FREIGHTER {PROTOCOL} {salt.hex()} ready\n".encode("ascii"))
             tls = _context(True, key).wrap_socket(conn, server_side=True)
         except ssl.SSLError as e:
             conn.close()
@@ -336,12 +345,16 @@ class Listener:
         except OSError:
             conn.close()
             return
+        ch = Channel(tls, addr[0])
+        ch._on_close = lambda: self._done(ch)
         with self._lock:
-            if self.active or self.closed:   # someone else got in first
-                tls.close()
+            if self.closed:
+                ch.close()
                 return
-            self.active, self.wrong = True, 0
-        self._ready.put(Channel(tls, addr[0], on_close=self._done))
+            old, self.current, self.wrong = self.current, ch, 0
+        if old is not None:
+            old.abort()   # its receiving loop sees the connection drop, and takes this one next
+        self._ready.put(ch)
 
     def _wrong_code(self, salt):
         with self._lock:
@@ -355,9 +368,10 @@ class Listener:
         if self.on_code:
             self.on_code(code)
 
-    def _done(self):
+    def _done(self, ch):
         with self._lock:
-            self.active = False
+            if self.current is ch:
+                self.current = None
 
     def accept(self, timeout=None, stop=None):
         """The next sender with the right code, as a Channel; None after timeout seconds, or once stop() is
