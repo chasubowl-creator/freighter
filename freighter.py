@@ -2531,7 +2531,9 @@ def receive_move(into=None, port=net.PORT, code=None, host="", ready=None, wait=
 
 def cmd_receive(args):
     bundle = receive_move(into=args.into, port=args.port, code=args.code)
-    print("Next: unpack it:  " + tool_cmd("freighter", f"unpack \"{bundle}\""))
+    if getattr(args, "unpack", False):
+        return cmd_unpack(argparse.Namespace(bundle=str(bundle), dest_for=[], move=True))
+    print("Next: put it in place:  " + tool_cmd("freighter", f"unpack --move \"{bundle}\""))
     return 0
 
 
@@ -2617,15 +2619,19 @@ def existing_parent(path):
     return path
 
 
-def space_shortfalls(plan, margin=200 * 1024 * 1024):
+def space_shortfalls(plan, margin=200 * 1024 * 1024, moving_from=None):
     """For an unpack plan [(item, dest, index)]: the disks without room for the files still to copy.
-    Returns [(disk, bytes needed, bytes free)]. Keeps a small margin so the disk isn't filled to the brim."""
+    Returns [(disk, bytes needed, bytes free)]. Keeps a small margin so the disk isn't filled to the brim.
+    moving_from: a received bundle whose files are moved, not copied: on its own disk they need no more room."""
     need, free, where = {}, {}, {}
+    from_disk = os.stat(moving_from).st_dev if moving_from else None
     for it, dest, idx in plan:
         anchor = existing_parent(dest)
         disk = os.stat(anchor).st_dev
         where.setdefault(disk, anchor)
         free.setdefault(disk, shutil.disk_usage(anchor).free)
+        if disk == from_disk:
+            continue
         for rec in idx.values():
             target = dest / (rec["rel"] if THIS_OS != "windows" else rec["stored"])
             if file_size(target) == rec["size"]:
@@ -3238,6 +3244,25 @@ def say_copied_plugins(p, source_os):
 
 
 @staying_awake
+def place(src, dst, rec, step=None):
+    """Move mode, for a bundle received over Wi-Fi (issue #51): put src at dst without a second copy. A rename on
+    the same disk; on another disk, copy, check, then remove the original. Returns the file's SHA-256."""
+    os.makedirs(long_path(dst.parent), exist_ok=True)
+    try:
+        os.replace(long_path(src), long_path(dst))
+        return rec["sha256"]   # checked as it arrived; a rename doesn't change it
+    except OSError:
+        if not os.path.exists(long_path(src)):
+            raise
+    digest = copy_and_hash(src, dst, step=step)
+    if digest == rec["sha256"]:
+        try:
+            os.remove(long_path(src))
+        except OSError:
+            pass
+    return digest
+
+
 def cmd_unpack(args):
     bundle = Path(args.bundle).expanduser()
     try:
@@ -3255,6 +3280,11 @@ def cmd_unpack(args):
     src_host = manifest["source_host"]
     dest_known = known_roots(THIS_OS, home())
     landing = moved_root(src_host)
+    # a bundle that came over Wi-Fi can be moved into place instead of copied: no second copy (issue #51)
+    move = bool(getattr(args, "move", False))
+    if move and not (bundle / RECEIVED).is_file():
+        print("This bundle didn't arrive over Wi-Fi, so its files are copied (a drive is never emptied).")
+        move = False
 
     previous = previous_entries(landing)
     moved = [it for it in manifest["items"] if not (it["kind"] == "known" and it["id"] in dest_known)]
@@ -3328,7 +3358,7 @@ def cmd_unpack(args):
     print("Unpacking:")
     for it, dest, idx in plan:
         print(f"  {it['label']}: {len(idx)} files -> {dest}")
-    short = space_shortfalls(plan)
+    short = space_shortfalls(plan, moving_from=bundle if move else None)
     if short:
         sys.exit("Not enough free space, so nothing was unpacked:\n" + "\n".join(
             f"  {where}: needs {rs.human_size(need)}, has {rs.human_size(free)} free" for where, need, free in short)
@@ -3365,7 +3395,7 @@ def cmd_unpack(args):
     journal = open(journal_path, "a", encoding="utf-8")
     for d in new_landing:       # e.g. Music/Freighter itself, on a computer that never had it
         journal.write(json.dumps({"kind": "dir", "path": str(d)}) + "\n")
-    prog = Progress(total, "Copying", sum(len(idx) for _, _, idx in plan))
+    prog = Progress(total, "Moving" if move else "Copying", sum(len(idx) for _, _, idx in plan))
     prog.add(0, files=0)
     conflicts, bad, entries, replaced, blocked = [], list(unsafe), [], 0, False
     for it, dest, idx in plan:
@@ -3394,7 +3424,7 @@ def cmd_unpack(args):
             for d in missing_folders(dst.parent):
                 journal.write(json.dumps({"kind": "dir", "path": str(d)}) + "\n")
             try:
-                digest = copy_and_hash(src, dst, step=prog.part)
+                digest = place(src, dst, rec, prog.part) if move else copy_and_hash(src, dst, step=prog.part)
             except OSError as e:
                 bad.append(f"{src}: {e}")
                 blocked = blocked or isinstance(e, PermissionError)
@@ -3460,6 +3490,20 @@ def cmd_unpack(args):
         print("\n" + hint)
 
     journal.close()
+    kept = None
+    if move:   # the received bundle has done its job (its reports were copied to the landing folder above)
+        if not problems and not bad:
+            report_dir = bundle / "manifest-report"
+            if report_dir.is_dir():
+                shutil.rmtree(long_path(landing / "manifest-report"), ignore_errors=True)
+                shutil.move(long_path(report_dir), long_path(landing / "manifest-report"))
+            shutil.rmtree(long_path(bundle), ignore_errors=True)
+            if bundle.parent.name == "Received":
+                try:
+                    bundle.parent.rmdir()   # only if nothing else is waiting there
+                except OSError:
+                    pass
+        kept = str(bundle) if bundle.exists() else None
     for note in notes:
         print(f"From the old computer: {note}")
     libraries = []   # sound libraries: how to reconnect the moved ones, where to get the rest (issue #71)
@@ -3514,7 +3558,14 @@ def cmd_unpack(args):
         "entries": [{"label": e["label"], "old": e["old"], "new": e["new"]} for e in entries
                     if e.get("id") in {it["id"] for it in manifest["items"]}],
         "fl_search": [str(locate(sp, [pathmap])[1] or sp) for sp in old_search_paths(manifest)],
+        "moved": move, "kept_bundle": kept,
     }
+    if move and kept:
+        print(f"\nSome received files are still in {kept}. Fix what unpack-report.txt lists, then unpack it again "
+              "(or delete that folder to free the space).")
+    elif move:
+        print("\nThe files that arrived over Wi-Fi were moved into place (no second copy), and the received folder "
+              "was removed.")
     if problems or bad:
         print(f"\nUnpacked, with problems: see {landing / 'unpack-report.txt'}. Path map: {pm_path}")
     else:
@@ -5532,8 +5583,9 @@ def interactive_menu():
                                             since=since, until=until, ask=ask_receiver))
             elif choice == "w":
                 bundle = receive_move()
-                if input("\n  Unpack it now? (y/n): ").strip().lower().startswith("y"):
-                    cmd_unpack(argparse.Namespace(bundle=str(bundle), dest_for=[], anyway=False))
+                if input("\n  Unpack it now? Files are moved into place, not copied again. (y/n): "
+                         ).strip().lower().startswith("y"):
+                    cmd_unpack(argparse.Namespace(bundle=str(bundle), dest_for=[], anyway=False, move=True))
             elif choice == "5":
                 bundle = ask_path("  Drag the Freighter-... folder from the drive into this window, then press Enter: ")
                 if bundle:
@@ -5639,6 +5691,8 @@ def main():
     s.add_argument("--into", metavar="FOLDER", help="where to save what arrives (default Music/Freighter/Received)")
     s.add_argument("--port", type=int, default=net.PORT, help=f"network port to listen on (default {net.PORT})")
     s.add_argument("--code", help=argparse.SUPPRESS)
+    s.add_argument("--unpack", action="store_true",
+                   help="when everything has arrived, put it in place right away (moved, not copied)")
     s.set_defaults(fn=cmd_receive)
 
     s = sub.add_parser("unpack", help="put a bundle's files in place on this computer")
@@ -5648,6 +5702,9 @@ def main():
     s.add_argument("--preview", action="store_true", help="only show where everything would go")
     s.add_argument("--keep-together", action="store_true",
                    help="put moved folders in Music/Freighter/<old computer> even on a same-OS move")
+    s.add_argument("--move", action="store_true",
+                   help="for a bundle received over Wi-Fi: move its files into place instead of copying them "
+                        "(no second copy; the received folder is removed afterwards)")
     s.add_argument("--dest-for", action="append", default=[], metavar="ID=FOLDER",
                    help="put one item somewhere else, e.g. used-3fa2b1c9=/Volumes/Samples (IDs are shown by pack --list)")
     s.set_defaults(fn=cmd_unpack)

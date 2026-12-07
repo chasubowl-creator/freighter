@@ -1889,6 +1889,96 @@ class NetworkMove(TempDirCase):
         self.assertFalse(list((self.tmp / "received").rglob("*.wav")))
 
 
+@unittest.skipUnless(net.available() is None, "Wi-Fi moves need Python 3.13 or newer")
+class MoveMode(NetworkMove):
+    """Issue #51: a received bundle is moved into place, not copied, so the new computer needs ~1x the space."""
+
+    def received(self):
+        old = self.build_old_computer()
+        t, got = self.start_receiver(self.tmp / "Received")
+        self.send(old, got)
+        with quiet():
+            t.join(30)
+        self.assertIn("bundle", got, got.get("error"))
+        return old, got["bundle"]
+
+    # the tests NetworkMove has run once already
+    test_a_wifi_move_saves_the_same_bundle_a_drive_gets_and_unpacks = None
+    test_after_a_drop_sending_again_sends_only_whats_missing = None
+    test_a_hostile_sender_cant_write_outside_and_damage_is_never_recorded = None
+    test_a_bad_manifest_is_refused_with_a_reason = None
+    test_not_enough_space_is_refused_before_anything_is_sent = None
+
+    def test_moved_not_copied_then_the_received_folder_goes(self):
+        old, bundle = self.received()
+        new = self.tmp / "new"
+        snare_rec = next(r for recs in self.records(bundle).values() for r in recs.values() if "snare" in r["rel"])
+        snare_item = next(i for i, recs in self.records(bundle).items() if snare_rec["rel"] in recs)
+        inode = (bundle / "data" / snare_item / snare_rec["stored"]).stat().st_ino
+        self.unpack(bundle, new, move=True)
+        u = rm.LAST["unpack"]
+        self.assertTrue(u["moved"])
+        self.assertIsNone(u["kept_bundle"])
+        self.assertEqual(u["bad"], [])
+        snare = new / "Desktop" / "DrumKits" / "Snares" / "snare.wav"
+        self.assertEqual(snare.stat().st_ino, inode, "the same file, renamed: no second copy")
+        self.assertFalse(bundle.exists(), "the received folder is removed")
+        self.assertFalse((self.tmp / "Received").exists(), "and the empty Received folder too")
+        landing = Path(u["landing"])
+        self.assertTrue((landing / "manifest-report" / "manifest-report.html").is_file(), "its report is kept")
+        self.assertTrue((landing / "already-missing.txt").is_file())
+        with as_home(new):
+            r = rm.undo_unpack()
+        self.assertFalse(snare.exists(), "undo removes what was moved into place")
+        self.assertGreater(r["removed"], 0)
+
+    def test_a_drive_bundle_is_never_emptied(self):
+        old, new = self.build_old_computer(), self.tmp / "new"
+        bundle = self.pack(old, self.tmp / "drive")
+        before = sorted(p.relative_to(bundle) for p in bundle.rglob("*"))
+        self.unpack(bundle, new, move=True)
+        self.assertFalse(rm.LAST["unpack"]["moved"])
+        self.assertEqual(sorted(p.relative_to(bundle) for p in bundle.rglob("*")), before)
+        self.assertTrue((new / "Desktop" / "DrumKits" / "Snares" / "snare.wav").is_file())
+
+    def test_a_file_already_there_keeps_its_place(self):
+        old, bundle = self.received()
+        new = self.tmp / "new"
+        mine = write(new / "Desktop" / "DrumKits" / "Snares" / "snare.wav", b"mine")
+        self.unpack(bundle, new, move=True)
+        self.assertEqual(mine.read_bytes(), b"mine")
+        self.assertEqual(len(list(mine.parent.glob("snare (from *).wav"))), 1)
+        self.assertFalse(bundle.exists())
+
+    def test_an_interrupted_move_finishes_when_run_again(self):
+        old, bundle = self.received()
+        new = self.tmp / "new"
+        real, n = rm.place, []
+
+        def stop_after_one(src, dst, rec, step=None):
+            if n:
+                raise rm.Cancelled()
+            n.append(1)
+            return real(src, dst, rec, step)
+        with mock.patch.object(rm, "place", stop_after_one), self.assertRaises(rm.Cancelled):
+            self.unpack(bundle, new, move=True)
+        self.assertTrue(bundle.exists(), "stopped part-way: the rest is still waiting")
+        self.unpack(bundle, new, move=True)
+        self.assertEqual(rm.LAST["unpack"]["bad"], [])
+        self.assertFalse(bundle.exists())
+        for name in ("snare.wav",):
+            self.assertTrue((new / "Desktop" / "DrumKits" / "Snares" / name).is_file())
+        self.assertEqual(len(list((new / "Desktop" / "DrumKits" / "Kicks").iterdir())), 1)
+
+    def test_moving_needs_no_room_on_the_same_disk(self):
+        d = self.tmp / "dest"
+        d.mkdir()
+        plan = [({"id": "a"}, d, {"x.wav": {"rel": "x.wav", "stored": "x.wav", "size": 10 << 30}})]
+        with mock.patch.object(rm.shutil, "disk_usage", lambda p: mock.Mock(free=1 << 30)):
+            self.assertTrue(rm.space_shortfalls(plan))
+            self.assertEqual(rm.space_shortfalls(plan, moving_from=self.tmp), [])
+
+
 class SendTo(unittest.TestCase):
     """Which computer a Wi-Fi move goes to (issue #51)."""
     ONE = [{"address": "10.0.0.2", "port": 47321, "name": "Studio"}]
