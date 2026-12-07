@@ -5506,8 +5506,98 @@ def cmd_selftest(args):
         shutil.rmtree(tmp, ignore_errors=True)
         if pf_root:
             shutil.rmtree(pf_root.parent, ignore_errors=True)
+
+    print("\n== A Wi-Fi move on this computer (127.0.0.1 only: nothing goes on the network)")
+    why = net.available()
+    if why and not getattr(sys, "frozen", False):
+        print(f"      skipped: {why}")   # running from source on an older Python; the downloads must have it
+    else:
+        check(why is None, "this program can make Wi-Fi moves (TLS with a pre-shared key)")
+        if why is None:
+            wifi_selftest(check)
     print("\n" + (f"Self-check FAILED: {len(problems)} problem(s)." if problems else "Self-check passed."))
     return 1 if problems else 0
+
+
+def wifi_selftest(check):
+    """The self-check's Wi-Fi move (issue #51), between two stand-in homes on 127.0.0.1: a wrong code is refused,
+    send and receive, the received bundle matches a drive pack file for file, then unpack by moving and undo."""
+    tmp = Path(tempfile.mkdtemp(prefix="freighter-wifi-selftest-"))
+    prev = {k: os.environ.get(k) for k in ("FREIGHTER_HOME", "FREIGHTER_PLUGIN_ROOTS")}
+    got, ready = {}, threading.Event()
+    try:
+        old, new = tmp / "old", tmp / "new"
+        kick = old / "Desktop" / "Selftest Kit" / "kick.wav"
+        kick.parent.mkdir(parents=True)
+        kick_bytes = b"RIFF" + os.urandom(3 << 20)   # big enough for progress inside the file
+        kick.write_bytes(kick_bytes)
+        song = old / "Desktop" / "Selftest Project" / "Song.als"   # a project that uses it, so it moves
+        song.parent.mkdir(parents=True)
+        song.write_bytes(gzip.compress(('<?xml version="1.0" encoding="UTF-8"?>\n<Ableton Creator="Ableton Live 12.1">'
+                                        '<SampleRef>\n<FileRef>\n<RelativePathType Value="0" />\n<RelativePath Value="" />\n'
+                                        f'<Path Value="{html.escape(str(kick))}" />\n<Type Value="1" />\n'
+                                        '<LivePackName Value="" />\n</FileRef>\n</SampleRef></Ableton>').encode("utf-8")))
+        os.environ["FREIGHTER_HOME"], os.environ["FREIGHTER_PLUGIN_ROOTS"] = str(old), ""
+        _PLUGIN_SCAN.clear()
+
+        def receive():
+            try:
+                got["bundle"] = receive_move(into=tmp / "Received", port=0, host="127.0.0.1", discover=False, wait=60,
+                                             ready=lambda i: (got.update(info=i), ready.set()))
+            except BaseException as e:   # SystemExit included: reported below
+                got["error"] = e
+            finally:
+                ready.set()
+        t = threading.Thread(target=receive, name="selftest-receiver", daemon=True)
+        t.start()
+        ready.wait(30)
+        info = got.get("info")
+        check(info is not None, "the new computer listens and shows a code" + (
+            "" if info else f" ({got.get('error')})"))
+        if info is None:
+            return
+        wrong = "00000000" if net.normalize_code(info["code"]) != "00000000" else "11111111"
+        try:
+            net.connect("127.0.0.1", wrong, port=info["port"]).close()
+            refused = False
+        except net.WrongCode:
+            refused = True
+        check(refused, "a wrong code is refused")
+        cmd_send(argparse.Namespace(to=f"127.0.0.1:{info['port']}", code=info["code"], include=[], skip=[],
+                                    include_programs=False, since=None, until=None))
+        t.join(60)
+        bundle = got.get("bundle")
+        check(bundle is not None and (bundle / COMPLETE).is_file() and (bundle / RECEIVED).is_file(),
+              "sent, received and checked a whole bundle" + ("" if bundle else f" ({got.get('error')})"))
+        if bundle is None:
+            return
+        cmd_pack(argparse.Namespace(to=str(tmp / "drive"), list=False, include=[], skip=[], include_programs=False,
+                                    since=None, until=None))
+        drive = next((tmp / "drive").glob("Freighter-*"))
+
+        def records(b):
+            m = json.loads((b / "manifest.json").read_text(encoding="utf-8"))
+            return {it["id"]: read_jsonl(b / "index" / f"{it['id']}.jsonl") for it in m["items"]}
+        check(records(bundle) == records(drive) and records(bundle), "the received bundle matches a drive pack, file for file")
+        shutil.rmtree(old)   # the old computer is gone
+        os.environ["FREIGHTER_HOME"] = str(new)
+        new.mkdir()
+        cmd_unpack(argparse.Namespace(bundle=str(bundle), dest_for=[], move=True))
+        here = new / "Desktop" / "Selftest Kit" / "kick.wav"
+        check(here.is_file() and here.read_bytes() == kick_bytes and not bundle.exists(),
+              "unpacked by moving the files into place (no second copy)")
+        undo_unpack()
+        check(not here.exists(), "undo removed what the Wi-Fi move put there")
+    except (Exception, SystemExit) as e:   # a crash or a stop is a failed check, with its reason
+        check(False, f"the Wi-Fi move stopped: {e.code if isinstance(e, SystemExit) else f'{e.__class__.__name__}: {e}'}")
+    finally:
+        for k, v in prev.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        _PLUGIN_SCAN.clear()
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def cmd_check_update(args):

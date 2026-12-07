@@ -1890,6 +1890,17 @@ class NetworkMove(TempDirCase):
 
 
 @unittest.skipUnless(net.available() is None, "Wi-Fi moves need Python 3.13 or newer")
+class WifiSelfCheck(unittest.TestCase):
+    def test_the_self_check_makes_a_wifi_move(self):
+        """Every build runs this (issue #51): send, receive, compare with a drive pack, unpack by moving, undo."""
+        results = []
+        with quiet():
+            rm.wifi_selftest(lambda ok, what: results.append((ok, what)))
+        self.assertEqual([w for ok, w in results if not ok], [])
+        self.assertEqual(len(results), 6, results)
+
+
+@unittest.skipUnless(net.available() is None, "Wi-Fi moves need Python 3.13 or newer")
 class MoveMode(NetworkMove):
     """Issue #51: a received bundle is moved into place, not copied, so the new computer needs ~1x the space."""
 
