@@ -538,6 +538,9 @@ class PathMapping(TempDirCase):
         self.assertEqual(rm.safe_rel('a:b/c?.wav'), "a_b/c_.wav")
         self.assertEqual(rm.safe_rel("CON/aux.txt"), "_CON/_aux.txt")
         self.assertEqual(rm.safe_rel("trailing. /x"), "trailing/x")
+        # a Mac file name can hold \\, which Windows reads as a folder separator (issue #51)
+        self.assertEqual(rm.safe_rel("..\\..\\x.wav"), ".._.._x.wav")
+        self.assertNotIn("\\", rm.safe_rel("kit\\snare.wav"))
 
     def test_rehearsal_hides_old_home_but_not_rehearsal_folder(self):
         old = self.tmp / "home"

@@ -271,7 +271,7 @@ def moved_root(source_host):
 
 # --------------------------------------------------------------------------- file helpers
 
-WIN_BAD = re.compile(r'[<>:"|?*\x00-\x1f]')
+WIN_BAD = re.compile(r'[<>:"|?*\\\x00-\x1f]')   # \\ too: Windows reads it as a folder separator
 
 
 def safe_rel(rel):
