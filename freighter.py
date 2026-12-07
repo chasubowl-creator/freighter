@@ -286,6 +286,23 @@ def safe_rel(rel):
     return "/".join(parts)
 
 
+ITEM_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")   # every item ID Freighter makes (item_id, known_roots)
+
+
+def unsafe_rel(rel, windows=None):
+    """Why a relative path read from a bundle could land outside its folder, or None when it can't. Bundles are
+    checked before anything is written, whoever made them (issue #51). windows: treat \\ and : the way Windows
+    does (default: as this computer does)."""
+    windows = THIS_OS == "windows" if windows is None else windows
+    if not isinstance(rel, str) or not rel or "\x00" in rel:
+        return "it has no usable name"
+    parts = re.split(r"[/\\]", rel) if windows else rel.split("/")
+    if rel.startswith("/") or (windows and (rel.startswith("\\") or ":" in rel)) \
+            or any(part in ("", ".", "..") for part in parts):
+        return "its name points outside its folder"
+    return None
+
+
 def long_path(p):
     """On Windows, the \\\\?\\ form of a path, which works past the old 260-character limit. Network
     paths (\\\\server\\share) need \\\\?\\UNC\\server\\share. Other systems: the path unchanged.
@@ -657,8 +674,8 @@ def read_jsonl(p):
                     try:
                         rec = json.loads(line)
                         out[rec["rel"]] = rec
-                    except (ValueError, KeyError):
-                        pass  # half-written last line after an interruption
+                    except (ValueError, KeyError, TypeError):
+                        pass  # half-written last line after an interruption, or not a record
     return out
 
 
@@ -2702,8 +2719,17 @@ def cmd_unpack(args):
     fold_here = THIS_OS == "windows"
     earlier = {norm(e["path"], fold_here): e for e in read_journal(landing / UNPACK_JOURNAL) if e.get("kind") == "file"}
     plugin_moves, plugins_other_os = {}, []   # copied plugins (issue #80)
+    unsafe = []   # names that would land outside their folder: left out, and listed (issue #51)
     for it in manifest["items"]:
+        if not ITEM_ID.match(str(it.get("id", ""))):
+            unsafe.append(f"{it.get('label', 'An item')}: left out, because its name in the bundle isn't safe")
+            continue
         index = read_jsonl(bundle / "index" / f"{it['id']}.jsonl")
+        for rel, rec in list(index.items()):
+            why = unsafe_rel(rec.get("stored")) or (THIS_OS != "windows" and unsafe_rel(rel))
+            if why:
+                unsafe.append(f"{rel}: left out, because {why}")
+                del index[rel]
         pm = None
         if it.get("plugin_files"):
             names = [f"{x['name']} ({x['format']})" for x in it.get("plugins", [])]
@@ -2794,7 +2820,7 @@ def cmd_unpack(args):
         journal.write(json.dumps({"kind": "dir", "path": str(d)}) + "\n")
     prog = Progress(total, "Copying", sum(len(idx) for _, _, idx in plan))
     prog.add(0, files=0)
-    conflicts, bad, entries, replaced, blocked = [], [], [], 0, False
+    conflicts, bad, entries, replaced, blocked = [], list(unsafe), [], 0, False
     for it, dest, idx in plan:
         data_root = bundle / "data" / it["id"]
         for rel, rec in idx.items():

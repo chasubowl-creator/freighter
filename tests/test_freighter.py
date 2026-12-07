@@ -542,6 +542,21 @@ class PathMapping(TempDirCase):
         self.assertEqual(rm.safe_rel("..\\..\\x.wav"), ".._.._x.wav")
         self.assertNotIn("\\", rm.safe_rel("kit\\snare.wav"))
 
+    def test_unsafe_rel(self):
+        """A name read from a bundle can't point outside its folder (issue #51)."""
+        for rel in ["Kicks/kick.wav", "a b/c.d.wav", "..kit/x.wav", "x..wav"]:
+            self.assertIsNone(rm.unsafe_rel(rel, windows=False), rel)
+            self.assertIsNone(rm.unsafe_rel(rel, windows=True), rel)
+        for rel in ["../x.wav", "a/../../x.wav", "/etc/passwd", "a//b.wav", "./a.wav", "a/.", "", None, 7, "a\x00b"]:
+            self.assertTrue(rm.unsafe_rel(rel, windows=False), repr(rel))
+            self.assertTrue(rm.unsafe_rel(rel, windows=True), repr(rel))
+        for rel in ["..\\x.wav", "a\\..\\x.wav", "\\\\server\\share\\x.wav", "C:x.wav", "C:\\x.wav", "a:b.wav"]:
+            self.assertTrue(rm.unsafe_rel(rel, windows=True), rel)
+        self.assertIsNone(rm.unsafe_rel("kit\\snare.wav", windows=False), "only a name on a Mac")
+        self.assertTrue(rm.ITEM_ID.match("i3_Desktop-Kits"))
+        for bad in ["../x", "a/b", "", "x" * 65, "a.b"]:
+            self.assertFalse(rm.ITEM_ID.match(bad), bad)
+
     def test_rehearsal_hides_old_home_but_not_rehearsal_folder(self):
         old = self.tmp / "home"
         keep = old / "rehearsal"
@@ -1309,6 +1324,28 @@ class FullMove(TempDirCase):
         self.assertIn("checksum mismatch", report)
         self.assertEqual(existing.read_bytes(), b"mine")
         self.assertTrue(list((landing / "DrumKits" / "Snares").glob("snare (from *).wav")))
+
+    def test_unpack_never_writes_outside_an_items_folder(self):
+        """A bundle whose index points outside its folder (made by hand, or sent by someone else over the network,
+        issue #51) has those files left out and listed, and the rest unpacked."""
+        old, new, drive = self.build_old_computer(), self.tmp / "new", self.tmp / "drive"
+        bundle = self.pack(old, drive)
+        kit = self.item(bundle, "DrumKits")
+        data = b"not yours"
+        for i, name in enumerate(["../../escape.wav", "../../../../escape.wav", "/tmp/escape.wav"]):
+            rec = {"rel": name, "stored": name, "size": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+                   "mtime": 0}
+            with open(bundle / "index" / f"{kit}.jsonl", "a", encoding="utf-8") as f:
+                f.write(json.dumps(rec) + "\n")
+            if not name.startswith("/"):
+                write(bundle / "data" / kit / name, data)   # the copy would find it, if it were allowed
+        self.unpack(bundle, new, keep_together=True)
+        escaped = [p for p in self.tmp.rglob("escape.wav") if drive not in p.parents and p.parent != self.tmp]
+        self.assertEqual(escaped, [], "nothing lands outside the item's folder")
+        landing = Path(rm.LAST["unpack"]["landing"])
+        report = (landing / "unpack-report.txt").read_text(encoding="utf-8")
+        self.assertIn("../../escape.wav: left out", report)
+        self.assertTrue(list((landing / "DrumKits").rglob("*.wav")), "the rest of the kit still unpacked")
 
     def test_unpack_refuses_a_bundle_from_a_newer_freighter(self):
         """Issue #14."""
