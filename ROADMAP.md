@@ -10,7 +10,8 @@ Tick the box here when the issue closes.
 - **Free.** No paid tier or subscription.
 - **Open source under GPL-3.0.** The repo goes public once the history is clean.
 - **1.0 is a browser-based app.** Double-click Freighter and it opens in your web browser. It runs only on your computer.
-- **1.0 moves through an external drive.** Computer-to-computer over the network comes in 1.1.
+- **1.0 moves over Wi-Fi or through an external drive.** Over Wi-Fi (or a network cable) when both computers are
+  at home, straight from one to the other and encrypted with a code; a drive otherwise (#51).
 - **FL Studio and Ableton Live,** on Windows and Mac, in any direction.
 - **Company name: Samplistics.** The tools are _Freighter, _Manifest and _Crate. The trademark and domain checks are in M5.
 
@@ -116,6 +117,7 @@ Tick the box here when the issue closes.
 - [x] Fewer, bigger Defender scans for copied plugins (#84) · S · Claude
 - [x] Waves on Plugins to install: no WaveShell rows, the plugins your projects use (#88) · S · Claude
 - [x] Fresh link check of the plugin pages (#89) · S · Claude
+- [x] Move over Wi-Fi, computer to computer, no drive needed (#51, brought forward from 1.1) · L · Claude
 - [ ] Usability test with a non-technical producer (#35) · S · You
 
 **Done when:** A non-technical producer completes a move without help.
@@ -154,9 +156,8 @@ Tick the box here when the issue closes.
 
 ## After 1.0 ([issues](https://github.com/chasubowl-creator/freighter/milestone/7))
 
-*later.* What comes once 1.0 is out, starting with network transfer in 1.1.
+*later.* What comes once 1.0 is out.
 
-- [ ] Network transfer: move computer to computer without a drive (1.1) (#51) · L · Claude
 - [ ] Samples loaded inside FL plugins (FPC, Slicex, DirectWave) (#52) · L · Claude
 - [x] Ableton Live 10 and older projects (#53: read and checked; not rewritten) · M · Claude
 - [ ] More DAWs, picked by the waitlist (#54) · L · Claude

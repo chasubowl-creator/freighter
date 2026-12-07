@@ -8,7 +8,8 @@ All three share one version number, set in `freighter_version.py`. Check yours w
 The first version with a number. Everything that exists so far:
 
 ### _Freighter
-- Moves FL Studio and Ableton Live setups between Windows and Mac, in any direction, using a bundle on an external drive.
+- Moves FL Studio and Ableton Live setups between Windows and Mac, in any direction, over Wi-Fi or with a bundle on an
+  external drive.
 - Finds projects, the FL Studio and Ableton user folders, and every sample folder your projects use.
 - Copies can resume after an interruption, and every file is checked with a checksum.
 - Leaves programs and installers out of the move (listed in `left-behind.txt`).
@@ -160,10 +161,26 @@ The first version with a number. Everything that exists so far:
   Check my projects covers them. On this Mac that's 9 more sets checked, all 523 samples found. They aren't
   rewritten: a same-OS move puts their samples back where they were. Racks and clips that old (usually from sample
   packs) are still left unchecked.
+- **Move over Wi-Fi** (issue #51): a move at home needs no drive. On the new computer choose **Receive over Wi-Fi**
+  (menu `w`, `freighter receive`): it shows a code like `K7QM-4XPA`. On the old computer choose **Send over Wi-Fi**
+  (menu `s`, `freighter send`), tick what moves, pick the new computer and type the code.
+  - Windows and Mac in any direction, over Wi-Fi or a network cable. It goes straight from one computer to the
+    other, never through the internet, encrypted with TLS 1.3 using a key made from the code.
+  - The new computer only listens while Receive is open. After 5 wrong codes it shows a new one.
+  - Every file is checked with a checksum as it arrives. If the connection drops, send again: it carries on
+    where it stopped. Both screens show the speed and time left, and suggest a cable when Wi-Fi is slow.
+  - What arrives is the same bundle a drive would hold, kept in `Music/Freighter/Received`. Unpacking moves the
+    files into place instead of copying them (`unpack --move`), so the new computer needs about one copy's worth
+    of space. The bundle is removed after a clean unpack, undo still works, and **Delete it** frees the space
+    if you don't unpack.
+  - Plugins for the other system (Mac ↔ Windows) aren't sent, since they wouldn't run; the screen says so.
+  - The self-check now makes a small Wi-Fi move on the computer itself (127.0.0.1, nothing on the network).
 
 ### Downloads
 - Each version tag publishes a GitHub Release with the Windows and Mac downloads, which need no GitHub account
   (issue #36). The Mac programs now keep their "executable" permission, so they start after unzipping.
+- The downloads are built with Python 3.13, which Wi-Fi moves need. Running from source on an older Python still
+  works for everything else.
 
 ### Known problems
 The fixes planned before the public beta are listed in the

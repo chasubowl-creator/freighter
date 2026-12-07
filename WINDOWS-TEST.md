@@ -114,6 +114,24 @@ rehearsal never asks, so this checks that step on its own:
 
 Take a photo of the window, whatever it says.
 
+## Optional: try a Wi-Fi move (10 min, needs a second computer)
+
+This checks that two computers find each other on your network. It sends one small folder and unpacks nothing.
+The second computer needs Freighter too (Step 1), on the same Wi-Fi or plugged into the same router.
+
+1. **On the second computer:** open Freighter, type **9**, and choose **Receive over Wi-Fi**. It shows a code
+   like `K7QM-4XPA`.
+2. If Windows asks whether Freighter may use networks, tick **Private networks** and choose **Allow**. (A Mac
+   asks about incoming connections: choose **Allow**.) Take a photo of the prompt.
+3. **On this PC:** type **9**, choose **Send over Wi-Fi**, and untick everything except one small folder.
+4. Pick the second computer from the list (or type the address it shows), then type the code. Note the
+   speed it shows.
+5. **On the second computer:** when it says everything arrived, click **← Back** instead of unpacking. Under
+   **On this computer**, choose **Delete it**.
+
+If the second computer isn't in the list, or it says it can't connect, take a photo: that's exactly what
+this step is for. A VPN or a guest Wi-Fi network can hide computers from each other.
+
 ## Step 7: Send the results back
 
 Send these back (Google Drive or email both work). The window shows where each one was saved:
@@ -122,6 +140,7 @@ Send these back (Google Drive or email both work). The window shows where each o
 - `plugins.csv`, in the `manifest-...` folder inside `C:\Users\<you>\Music\Freighter\Reports`
 - `freighter-crash.txt`, if Freighter saved one in `Music\Freighter`
 - the photo of the permission check, if you ran it
+- photos from the Wi-Fi move (the prompt, the speed, any message), if you tried it
 - a photo of anything in the window that looks like an error
 
 ## Step 8: Clean up

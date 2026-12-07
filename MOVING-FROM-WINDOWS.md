@@ -2,10 +2,15 @@
 
 **Plugins that are only files come along** (most free and indie plugins): they go back in their plugin
 folders, nothing to download. **The rest move as a list**: plugins from Native Access, Waves Central and other
-installer apps are installed from those apps, and their sound libraries can come on the drive.
+installer apps are installed from those apps, and their sound libraries can come along.
 **Your own files move as files**: projects, presets, recordings, and every sample your projects use.
-You need an external drive with enough free space (step 2 shows how much).
-Format it as **exFAT**, which both Windows and Mac can read and write. NTFS drives are read-only on a
+
+**Two ways to move:**
+1. **Over Wi-Fi**, when both computers are at home on the same network. No drive needed: see
+   [Moving over Wi-Fi](#moving-over-wi-fi-no-drive) below.
+2. **Through an external drive**, with enough free space (step 2 shows how much). Steps 2 and 4 cover it.
+
+For the drive, format it as **exFAT**, which both Windows and Mac can read and write. NTFS drives are read-only on a
 Mac, and FAT32 can't hold files over 4 GB. To format: Windows, right-click the drive → Format → exFAT;
 Mac, Disk Utility → Erase → ExFAT. Formatting erases the drive.
 
@@ -56,6 +61,33 @@ Freighter lists the sound libraries it finds, with their size, but takes one onl
 `--include`). They're big, and most makers' apps can also install them again on the new computer. If you take
 one, the results on the new computer show that maker's steps to reconnect it: for Native Instruments, Native
 Access → Refresh → Library > All → Repair → Locate; for Omnisphere, point it at the moved STEAM folder when it asks.
+
+## Moving over Wi-Fi (no drive)
+
+Do step 1 first, so Freighter is on both computers. Then:
+
+1. **New computer:** double-click **freighter** and type **w** (or type **9** and choose **Receive over
+   Wi-Fi**). It shows a code like `K7QM-4XPA`. Leave it open.
+2. **The first time,** Windows asks whether Freighter may use networks: tick **Private networks** and choose
+   **Allow**. If your Wi-Fi is set to Public, set it to Private (Settings → Network & internet → Wi-Fi → your
+   network). A Mac asks about incoming connections: choose **Allow**.
+3. **Old computer:** type **s** (or type **9** and choose **Send over Wi-Fi**). Pick the new computer from the
+   list, or type the address the new computer shows. Then type the code.
+4. **Wait.** Both screens show progress and time left. Keep both computers plugged in, with their lids open.
+   If it stops (the Wi-Fi drops, a lid closes), send again: it carries on where it stopped.
+5. **New computer:** when everything has arrived, unpack it (say yes to "Unpack it now?"; the app goes
+   straight there). The files are moved into place, not copied again, so you only need room for one copy.
+   Then carry on from step 4's repair and check.
+
+Good to know:
+- **Private:** everything goes straight from one computer to the other, never through the internet, encrypted
+  with a key made from the code. After 5 wrong codes the new computer shows a new one.
+- **Speed:** Wi-Fi often manages 10–40 MB/s, so 300 GB can take 2–8 hours. A network cable from each computer
+  to the router is much faster, and you can plug one in partway through.
+- **Not in the list?** Both computers must be on the same network (not a guest Wi-Fi), with any VPN turned
+  off. A security app with its own firewall (Norton, Bitdefender, McAfee…) may need to allow Freighter too.
+- **Windows ↔ Mac:** plugins for the other system aren't sent, since they wouldn't run. Step 5 lists what to
+  install.
 
 ## 3. Before you wipe or sell the old computer
 
