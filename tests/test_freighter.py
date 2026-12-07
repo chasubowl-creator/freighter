@@ -1746,6 +1746,52 @@ class ProgressGuess(unittest.TestCase):
         self.assertEqual(rm.human_time(7800), "about 2 hours 10 minutes")
 
 
+class BundleWriting(TempDirCase):
+    """One writer for every bundle, packed onto a drive or received over Wi-Fi (issue #51)."""
+
+    def test_writes_a_bundle_and_carries_on_after_an_interruption(self):
+        it = {"id": "i1_Kits", "source_path": str(self.tmp / "Kits"), "files": 2, "label": "Kits"}
+        bundle = self.tmp / "Freighter-x"
+        w = rm.BundleWriter(bundle)
+        w.open()
+        self.assertEqual(w.start_item(it), {})
+        stored, dst = w.target("Kicks/kick?.wav")
+        self.assertEqual((stored, dst), ("Kicks/kick_.wav", bundle / "data" / "i1_Kits" / "Kicks" / "kick_.wav"))
+        write(dst, b"kick")
+        w.add("Kicks/kick?.wav", stored, 4, "abc", 7)
+        w.end_item()                                     # interrupted: the second file never arrived
+
+        w = rm.BundleWriter(bundle)
+        self.assertEqual(w.already_bytes([it]), 4)
+        self.assertEqual(list(w.start_item(it)), ["Kicks/kick?.wav"])
+        self.assertTrue(w.unchanged("Kicks/kick?.wav", 4, 7))
+        self.assertFalse(w.unchanged("Kicks/kick?.wav", 4, 8), "the original changed since")
+        self.assertEqual(w.target("Kicks/kick?.wav")[0], stored, "the same name as before")
+        stored2, dst2 = w.target("Kicks/Kick_.wav")
+        self.assertEqual(stored2, "Kicks/Kick_ (2).wav", "never the name of a file already there")
+        write(dst2, b"kick2")
+        w.add("Kicks/Kick_.wav", stored2, 5, "def", 9, runnable=True)
+        write(bundle / "pack-errors.txt", b"from an earlier run")
+        w.write_reports({"left-behind.txt": "setup.exe"})
+        w.finish([it], 0)
+        self.assertFalse((bundle / "pack-errors.txt").exists(), "an earlier run's report no longer applies")
+        self.assertEqual((bundle / "left-behind.txt").read_text(), "setup.exe")
+        done = json.loads((bundle / rm.COMPLETE).read_text())
+        self.assertEqual(done["items"], {"i1_Kits": {"files": 2, "packed": 2}})
+        recs = rm.read_jsonl(bundle / "index" / "i1_Kits.jsonl")
+        self.assertEqual(recs["Kicks/Kick_.wav"], {"rel": "Kicks/Kick_.wav", "stored": stored2, "size": 5,
+                                                   "sha256": "def", "mtime": 9, "x": True})
+
+    def test_a_new_manifest_marks_the_bundle_unfinished(self):
+        bundle = self.tmp / "Freighter-x"
+        w = rm.BundleWriter(bundle)
+        w.open()
+        w.finish([], 0)
+        w.write_manifest({"items": []})
+        self.assertFalse((bundle / rm.COMPLETE).exists())
+        self.assertEqual(json.loads((bundle / "manifest.json").read_text()), {"items": []})
+
+
 class PluginPresets(TempDirCase):
     """Issue #31: plugin presets and plugin data move too."""
 

@@ -640,6 +640,92 @@ def bundle_problems(bundle, manifest):
     return problems
 
 
+class BundleWriter:
+    """Writes a bundle: the same folders and files (manifest.json, index/<item>.jsonl, data/<item>/...,
+    complete.json) whether pack fills it from this computer's files or a Wi-Fi move (issue #51) fills it from what
+    the old computer sends. A file's record goes into its item's index only once the file is whole and checked,
+    so an interrupted bundle carries on where it stopped."""
+
+    def __init__(self, bundle):
+        self.bundle = Path(bundle)
+        self.done, self.taken, self.data_root, self._index = {}, set(), None, None
+
+    def open(self):
+        self.bundle.mkdir(parents=True, exist_ok=True)
+        (self.bundle / "index").mkdir(exist_ok=True)
+
+    def forget(self, item_id):
+        """Remove an item an earlier, interrupted run may have copied (a plugin the virus scanner flagged)."""
+        shutil.rmtree(self.bundle / "data" / item_id, ignore_errors=True)
+        (self.bundle / "index" / f"{item_id}.jsonl").unlink(missing_ok=True)
+
+    def already_bytes(self, items):
+        """Bytes of these items already in the bundle from an earlier run."""
+        return sum(r["size"] for it in items for r in resume_records(self.bundle, it).values())
+
+    def write_manifest(self, manifest):
+        (self.bundle / COMPLETE).unlink(missing_ok=True)   # changing it: not finished until the end
+        (self.bundle / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+    def start_item(self, it):
+        """Begin an item's files; returns the records already in the bundle for it."""
+        self.end_item()
+        index_path = self.bundle / "index" / f"{it['id']}.jsonl"
+        self.done = resume_records(self.bundle, it)
+        # (Re)write the index: a header naming this item's folder, then its complete records, so a line cut off
+        # by an interruption can't swallow the next record appended after it.
+        header = {"item": it["id"], "source_path": it["source_path"]}
+        index_path.write_text("".join(json.dumps(r) + "\n" for r in [header, *self.done.values()]),
+                              encoding="utf-8")
+        self.data_root = self.bundle / "data" / it["id"]
+        self.taken = {r["stored"].lower() for r in self.done.values()}
+        self._index = open(index_path, "a", encoding="utf-8")
+        return self.done
+
+    def target(self, rel):
+        """(stored name, path in the bundle) for a file: the name it had before, or a new one that clashes with
+        nothing (unique_stored). Call once per file."""
+        rec = self.done.get(rel)
+        stored = rec["stored"] if rec else unique_stored(rel, self.taken)
+        return stored, self.data_root / stored
+
+    def unchanged(self, rel, size, mtime):
+        """The file is in the bundle already and its original hasn't changed since. Same size isn't enough: a
+        re-rendered sample often keeps its length."""
+        rec = self.done.get(rel)
+        return bool(rec and rec["size"] == size and file_size(self.data_root / rec["stored"]) == size
+                    and rec.get("mtime") in (None, mtime))
+
+    def add(self, rel, stored, size, digest, mtime, runnable=False):
+        """Record a file that's now whole in the bundle (runnable: a Mac plugin's program file, issue #80)."""
+        self._index.write(json.dumps({"rel": rel, "stored": stored, "size": size, "sha256": digest,
+                                      "mtime": mtime, **({"x": True} if runnable else {})}) + "\n")
+        self._index.flush()
+
+    def end_item(self):
+        if self._index:
+            self._index.close()
+            self._index = None
+
+    def write_reports(self, texts):
+        """texts: {report file name: text}. Reports from an earlier run of this bundle no longer apply."""
+        for name, *_ in PACK_REPORTS:
+            (self.bundle / name).unlink(missing_ok=True)
+        for name, text in texts.items():
+            (self.bundle / name).write_text(text, encoding="utf-8")
+
+    def finish(self, items, errors):
+        """Mark the bundle whole: written last, and checked by unpack (issue #59)."""
+        self.end_item()
+        (self.bundle / COMPLETE).write_text(json.dumps({
+            "finished": dt.datetime.now().isoformat(timespec="seconds"), "freighter_version": __version__,
+            "errors": errors,
+            "items": {it["id"]: {"files": it["files"],
+                                 "packed": len(read_jsonl(self.bundle / "index" / f"{it['id']}.jsonl"))}
+                      for it in items},
+        }, indent=1), encoding="utf-8")
+
+
 def resume_records(bundle, it):
     """The records already packed for this item, if its index really belongs to this item's folder. An index
     written for a different folder (or by an older Freighter without a header) is set aside, never reused."""
@@ -1798,16 +1884,19 @@ def say_installed(installed):
 
 
 @staying_awake
-def cmd_pack(args):
+def prepare_pack(args, listing, verb="pack"):
+    """Decide what moves and say so: shared by pack and the Wi-Fi send (issue #51). With listing, only prints
+    the list and returns None. Otherwise returns plan_move's plan, its items and total without any plugin the
+    virus scanner flagged (checkpoint 2, issue #81), plus flagged and scan_note."""
     rng = range_from_args(args)
     print("Looking through your music folders and projects...", flush=True)
     plan = plan_move(args.include, args.skip, getattr(args, "include_programs", False), rng)
     items, missing, installed = plan["items"], plan["missing"], plan["installed"]
     if not items:
-        msg = "Nothing to pack: no standard music folders found. Add folders with --include FOLDER."
-        if args.list or not args.to:
+        msg = f"Nothing to {verb}: no standard music folders found. Add folders with --include FOLDER."
+        if listing:
             print(msg)
-            return 0
+            return None
         sys.exit(msg)
 
     total, left_behind = plan["total"], plan["left_behind"]
@@ -1822,7 +1911,7 @@ def cmd_pack(args):
               f"computer.\nPacking downloads them first, so stay online. To speed it up, right-click the folder in "
               f"File Explorer and choose \"Always keep on this device\" before packing.\nFirst one: {CLOUD_ONLY[0][0]}")
 
-    if args.list or not args.to:
+    if listing:
         print(f"\n{'ID':<22} {'SIZE':>10} {'FILES':>8}  WHAT")
         for it in items:
             print(f"{it['id']:<22} {rs.human_size(it['bytes']):>10} {it['files']:>8}  {it['label']}  ({it['source_path']})")
@@ -1836,10 +1925,7 @@ def cmd_pack(args):
         say_offered_libraries(plan["offered_libraries"])
         say_missing(missing)
         say_installed(installed)
-        if not args.to:
-            return 0
-        if args.list:
-            return 0
+        return None
 
     # checkpoint 2 (issue #81): the plugins that come along are scanned before they're copied
     flagged, scan_note = scan_plugin_items([it for it in items if it.get("plugin_files")])
@@ -1852,6 +1938,63 @@ def cmd_pack(args):
     for f in flagged:
         print(f"Not copied, for safety: {', '.join(f['names'])} (your virus scanner flagged it: {f['threat']}). "
               "Install a fresh copy from its maker on the new computer.")
+    return dict(plan, items=items, total=total, flagged=flagged, scan_note=scan_note)
+
+
+def pack_manifest(plan, host):
+    """The bundle's manifest.json for this plan."""
+    return {
+        "bundle_version": BUNDLE_VERSION, "freighter_version": __version__, "created": dt.datetime.now().isoformat(timespec="seconds"),
+        "source_host": host, "source_os": THIS_OS, "source_home": str(home()),
+        "user_folders": {name: str(path) for name, path in user_folders(home()).items()},
+        "fl_search_paths": fl_settings()["search_paths"],
+        "projects_range": dict(plan["range"], in_range=plan["projects"]["in_range"],
+                               total=plan["projects"]["total"]) if plan["range"] is not None else None,
+        "libraries": [{k: lib.get(k) for k in ("name", "maker", "kind", "path", "bytes", "item")}
+                      for lib in plan["libraries"]],
+        "items": [{k: v for k, v in it.items() if not k.startswith("_")} for it in plan["items"]],
+    }
+
+
+def plugins_not_copied(plan):
+    """Plugins that stay behind for safety, one line each (plugins-not-copied.txt)."""
+    return [f"{', '.join(f['names'])}: your virus scanner flagged it ({f['threat']})" for f in plan["flagged"]] + \
+        [f"{x['name']} ({x['format']}): {safety_reason(x['why'])}" for x in plan["plugin_files"]["safety"]]
+
+
+def pack_report_texts(plan, host, errors):
+    """{file name: text} for the reports a bundle carries (PACK_REPORTS), only those with something to say."""
+    texts, left_behind, missing, unsafe = {}, plan["left_behind"], plan["missing"], plugins_not_copied(plan)
+    if left_behind:
+        texts["left-behind.txt"] = (
+            f"Freighter {__version__}\n\n"
+            "Programs, installers and plugin files left out of this move. Reinstall software from its maker;\n"
+            "installers found in sample folders are a common way malware spreads.\n\n" + "\n".join(left_behind))
+    if unsafe:
+        texts["plugins-not-copied.txt"] = (
+            f"Freighter {__version__}\n\nPlugins on {host} that weren't copied, for safety. Install a fresh copy of "
+            "each from its maker on the new computer.\n\n" + "\n".join(unsafe))
+    if plan["range"] is not None and plan["projects"]["left_out"]:
+        texts["projects-left-out.txt"] = (
+            f"Freighter {__version__}\n\nProjects on {host} last saved outside {plan['range']['label']}, so they "
+            "weren't moved. They're still on the old computer.\n\n" + "\n".join(plan["projects"]["left_out"]))
+    if missing:
+        texts["already-missing.txt"] = (
+            f"Freighter {__version__}\n\nSamples your projects use that were already missing on {host} when this "
+            "bundle was packed.\nThey couldn't be moved. If they were on a drive that wasn't plugged in, plug it in "
+            "and pack again.\n\n" + "\n".join(missing_lines(missing)))
+    if errors:
+        texts["pack-errors.txt"] = "\n".join([f"Freighter {__version__}", "", "Files that couldn't be copied:", ""]
+                                             + errors)
+    return texts
+
+
+def cmd_pack(args):
+    plan = prepare_pack(args, args.list or not args.to)
+    if plan is None:
+        return 0
+    items, total, flagged, missing, left_behind = (plan["items"], plan["total"], plan["flagged"], plan["missing"],
+                                                   plan["left_behind"])
 
     host = rs.host_name()
     drive = Path(args.to).expanduser()
@@ -1862,20 +2005,17 @@ def cmd_pack(args):
             sys.exit(f"This drive is formatted as FAT32, which can't hold files over 4 GB, and {len(big)} of yours "
                      "are bigger:\n" + "\n".join(f"  {ap} ({rs.human_size(n)})" for ap, n in big[:5])
                      + "\nReformat the drive as exFAT (this erases it), or leave those items out with --skip ID.")
+    w = BundleWriter(bundle)
     try:
-        bundle.mkdir(parents=True, exist_ok=True)
-        (bundle / "index").mkdir(exist_ok=True)
+        w.open()
     except OSError as e:
         sys.exit(f"Can't write to {drive}: {e.strerror or e}.\nIf it's a Windows (NTFS) drive plugged into a Mac, "
                  "macOS can only read it. Use a drive formatted as exFAT, which both Mac and Windows can write "
                  "(formatting erases the drive).")
 
     for f in flagged:   # an earlier, interrupted pack may have copied it already
-        shutil.rmtree(bundle / "data" / f["id"], ignore_errors=True)
-        (bundle / "index" / f"{f['id']}.jsonl").unlink(missing_ok=True)
-    already = 0
-    for it in items:
-        already += sum(r["size"] for r in resume_records(bundle, it).values())
+        w.forget(f["id"])
+    already = w.already_bytes(items)
     free = shutil.disk_usage(bundle).free
     if total - already > free:
         sys.exit(f"Not enough space on the drive: need {rs.human_size(total - already)}, "
@@ -1884,38 +2024,16 @@ def cmd_pack(args):
     print("\nSaving the plugin list...", flush=True)
     rs.run_scan(bundle / "manifest-report", quick=True, safety=False)  # the list is what a move needs
     shutil.copy2(bundle / "manifest-report" / "plugins.csv", bundle / "plugins.csv")
+    w.write_manifest(pack_manifest(plan, host))
 
-    manifest = {
-        "bundle_version": BUNDLE_VERSION, "freighter_version": __version__, "created": dt.datetime.now().isoformat(timespec="seconds"),
-        "source_host": host, "source_os": THIS_OS, "source_home": str(home()),
-        "user_folders": {name: str(path) for name, path in user_folders(home()).items()},
-        "fl_search_paths": fl_settings()["search_paths"],
-        "projects_range": dict(plan["range"], in_range=plan["projects"]["in_range"],
-                               total=plan["projects"]["total"]) if rng is not None else None,
-        "libraries": [{k: lib.get(k) for k in ("name", "maker", "kind", "path", "bytes", "item")}
-                      for lib in plan["libraries"]],
-        "items": [{k: v for k, v in it.items() if not k.startswith("_")} for it in items],
-    }
-    (bundle / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-
-    (bundle / COMPLETE).unlink(missing_ok=True)   # changing it: not finished until the end
     prog = Progress(total, "Copying", sum(len(it["_files"]) for it in items))
     prog.add(0, files=0)
     errors = []
-    for it in items:
-        index_path = bundle / "index" / f"{it['id']}.jsonl"
-        done = resume_records(bundle, it)
-        # (Re)write the index: a header naming this item's folder, then its complete records, so a line cut off
-        # by an interruption can't swallow the next record appended after it.
-        header = {"item": it["id"], "source_path": it["source_path"]}
-        index_path.write_text("".join(json.dumps(r) + "\n" for r in [header, *done.values()]), encoding="utf-8")
-        data_root = bundle / "data" / it["id"]
-        taken = {r["stored"].lower() for r in done.values()}
-        with open(index_path, "a", encoding="utf-8") as index:
+    try:
+        for it in items:
+            w.start_item(it)
             for rel, ap, size in it["_files"]:
-                stored = done[rel]["stored"] if rel in done else unique_stored(rel, taken)
-                dst = data_root / stored
-                rec = done.get(rel)
+                stored, dst = w.target(rel)
                 try:
                     st = os.stat(long_path(ap))
                     mtime = int(st.st_mtime)
@@ -1923,9 +2041,7 @@ def cmd_pack(args):
                     st, mtime = None, None
                 # a Mac plugin's program file must stay runnable (issue #80)
                 runnable = bool(it.get("plugin_files") and THIS_OS != "windows" and st and st.st_mode & 0o111)
-                # skip what's already there, unless the original changed since (same size isn't enough: a
-                # re-rendered sample often keeps its length)
-                if rec and rec["size"] == size and file_size(dst) == size and rec.get("mtime") in (None, mtime):
+                if w.unchanged(rel, size, mtime):   # already there, and the original didn't change since
                     prog.add(size, copied=False)
                     continue
                 try:
@@ -1934,55 +2050,25 @@ def cmd_pack(args):
                     errors.append(f"{ap}: {e}")
                     prog.add(size, copied=False)
                     continue
-                index.write(json.dumps({"rel": rel, "stored": stored, "size": size, "sha256": digest,
-                                        "mtime": mtime, **({"x": True} if runnable else {})}) + "\n")
-                index.flush()
+                w.add(rel, stored, size, digest, mtime, runnable)
                 prog.add(size)
+    finally:
+        w.end_item()
 
-    for name, *_ in PACK_REPORTS:   # reports from an earlier run of this bundle no longer apply
-        (bundle / name).unlink(missing_ok=True)
-    if left_behind:
-        (bundle / "left-behind.txt").write_text(
-            f"Freighter {__version__}\n\n"
-            "Programs, installers and plugin files left out of this move. Reinstall software from its maker;\n"
-            "installers found in sample folders are a common way malware spreads.\n\n" + "\n".join(left_behind),
-            encoding="utf-8")
-    unsafe = [f"{', '.join(f['names'])}: your virus scanner flagged it ({f['threat']})" for f in flagged] + \
-        [f"{x['name']} ({x['format']}): {safety_reason(x['why'])}" for x in plan["plugin_files"]["safety"]]
-    if unsafe:
-        (bundle / "plugins-not-copied.txt").write_text(
-            f"Freighter {__version__}\n\nPlugins on {host} that weren't copied, for safety. Install a fresh copy of "
-            "each from its maker on the new computer.\n\n" + "\n".join(unsafe), encoding="utf-8")
-    if rng is not None and plan["projects"]["left_out"]:
-        (bundle / "projects-left-out.txt").write_text(
-            f"Freighter {__version__}\n\nProjects on {host} last saved outside {plan['range']['label']}, so they "
-            "weren't moved. They're still on the old computer.\n\n" + "\n".join(plan["projects"]["left_out"]),
-            encoding="utf-8")
-    if missing:
-        (bundle / "already-missing.txt").write_text(
-            f"Freighter {__version__}\n\nSamples your projects use that were already missing on {host} when this "
-            "bundle was packed.\nThey couldn't be moved. If they were on a drive that wasn't plugged in, plug it in "
-            "and pack again.\n\n" + "\n".join(missing_lines(missing)), encoding="utf-8")
+    w.write_reports(pack_report_texts(plan, host, errors))
     print(f"\nBundle ready: {bundle}")
     say_missing(missing, "already-missing.txt")
     if left_behind:
         print(f"{len(left_behind)} programs or installers were left behind; see left-behind.txt.")
     if errors:
-        (bundle / "pack-errors.txt").write_text("\n".join([f"Freighter {__version__}", "", "Files that couldn't be "
-                                                            "copied:", ""] + errors), encoding="utf-8")
         print(f"{len(errors)} files couldn't be copied; see pack-errors.txt. Run the same command again to retry.")
-    (bundle / COMPLETE).write_text(json.dumps({
-        "finished": dt.datetime.now().isoformat(timespec="seconds"), "freighter_version": __version__,
-        "errors": len(errors),
-        "items": {it["id"]: {"files": it["files"], "packed": len(read_jsonl(bundle / "index" / f"{it['id']}.jsonl"))}
-                  for it in items},
-    }, indent=1), encoding="utf-8")
+    w.finish(items, len(errors))
     LAST["pack"] = {"bundle": str(bundle), "items": len(items), "files": sum(it["files"] for it in items),
                     "plugins_copied": sum(len(it["plugins"]) for it in items if it.get("plugin_files")),
-                    "plugins_not_copied": unsafe, "plugin_scan": scan_note,
+                    "plugins_not_copied": plugins_not_copied(plan), "plugin_scan": plan["scan_note"],
                     "bytes": total, "errors": len(errors), "left_behind": len(left_behind or []),
                     "missing": len(missing_lines(missing)),
-                    "range": plan["range"]["label"] if rng is not None else None,
+                    "range": plan["range"]["label"] if plan["range"] is not None else None,
                     "projects": {k: v for k, v in plan["projects"].items() if k != "left_out"}}
     print("Next, on the new computer:  " + tool_cmd("freighter", f"unpack \"{bundle}\""))
     return 0
