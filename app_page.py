@@ -563,7 +563,8 @@ function onThisComputer(r) {
       el("b", {}, `Received from ${b.host}`),
       el("span", {class: "muted"}, ` · ${size(b.bytes)} · ${b.problems.length ? "not all of it arrived yet" : "ready to unpack"}`),
       el("div", {class: "muted mono small"}, b.path),
-      el("div", {class: "row"}, el("button", {class: "small", onclick: () => confirmUnpack(b)}, "Unpack it")))),
+      el("div", {class: "row"}, el("button", {class: "small", onclick: () => confirmUnpack(b)}, "Unpack it"),
+        el("button", {class: "small", onclick: () => deleteReceived(b)}, "Delete it")))),
     r.unpacks.map(u => el("li", {},
       el("b", {}, `Unpacked from ${u.host}`), el("span", {class: "muted"}, ` · ${when(u.when)} · ${plural(u.files, "file")}`),
       el("div", {class: "row"}, el("button", {class: "small", onclick: repairAgain}, "Repair projects again"),
@@ -1028,6 +1029,15 @@ function deleteRehearsal(folder) {
   runJob("rehearse_cleanup", {folder}, [el("h1", {}, "Deleting the rehearsal files")], (r) =>
     show(backTo(home), el("h1", {}, "Rehearsal files deleted"),
       el("div", {class: "panel"}, el("div", {class: "big"}, size(r.freed)), el("div", {class: "muted"}, "freed. Your real files weren't touched.")),
+      el("div", {class: "row actions"}, el("button", {onclick: home}, "Home"))),
+    {noCancel: true});
+}
+
+function deleteReceived(b) {
+  if (!confirm(`Delete what arrived from ${b.host} (${size(b.bytes)})? Nothing has been unpacked from it, and the old computer still has everything.`)) return;
+  runJob("received_cleanup", {bundle: b.path}, [el("h1", {}, "Deleting what arrived")], (r) =>
+    show(backTo(home), el("h1", {}, "Deleted"),
+      el("div", {class: "panel"}, el("div", {class: "big"}, size(r.freed)), el("div", {class: "muted"}, `freed. To move from ${b.host} later, send again.`)),
       el("div", {class: "row actions"}, el("button", {onclick: home}, "Home"))),
     {noCancel: true});
 }

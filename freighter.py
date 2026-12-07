@@ -5102,6 +5102,35 @@ def remove_rehearsal(folder):
     f = Path(folder).expanduser().resolve()
     if not is_rehearsal(f):
         sys.exit(f"{f} isn't a Freighter rehearsal folder, so Freighter won't delete it.")
+    return remove_tree(f)
+
+
+def is_received(path):
+    """A bundle that arrived over Wi-Fi and still waits in Music/Freighter/Received (issue #51)."""
+    try:
+        b = Path(path).expanduser().resolve()
+        return (b.parent == received_root().resolve() and b.name.startswith("Freighter-")
+                and (b / RECEIVED).is_file())
+    except (OSError, RuntimeError):
+        return False
+
+
+def remove_received(bundle):
+    """Delete a bundle that arrived over Wi-Fi without unpacking it. It's a copy: the old computer still has
+    everything. Returns the bytes freed."""
+    b = Path(bundle).expanduser().resolve()
+    if not is_received(b):
+        sys.exit(f"{b} isn't a bundle that arrived over Wi-Fi, so Freighter won't delete it.")
+    freed = remove_tree(b)
+    try:
+        b.parent.rmdir()   # the Received folder, once nothing else waits in it
+    except OSError:
+        pass
+    return freed
+
+
+def remove_tree(f):
+    """Delete a folder Freighter made, read-only files included. Returns the bytes freed."""
     freed = 0
     for root, _dirs, files in os.walk(long_path(f)):
         for n in files:

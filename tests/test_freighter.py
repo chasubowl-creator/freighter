@@ -1920,6 +1920,29 @@ class MoveMode(NetworkMove):
     test_a_bad_manifest_is_refused_with_a_reason = None
     test_not_enough_space_is_refused_before_anything_is_sent = None
 
+    def test_a_received_bundle_can_be_deleted_without_unpacking(self):
+        old, new = self.build_old_computer(), self.tmp / "new"
+        waiting = new / "Music" / "Freighter" / "Received"
+        t, got = self.start_receiver(waiting)
+        self.send(old, got)
+        with quiet():
+            t.join(30)
+        bundle = got["bundle"]
+        drive = self.pack(old, self.tmp / "drive")
+        (drive / rm.RECEIVED).write_text("{}")   # marked, but not where received bundles wait
+        with as_home(new):
+            self.assertEqual([b["path"] for b in rm.received_bundles()], [str(bundle)])
+            for wrong in (drive, old, bundle / "data", waiting, self.tmp / "nowhere"):
+                self.assertFalse(rm.is_received(wrong), wrong)
+                with self.assertRaises(SystemExit):
+                    rm.remove_received(wrong)
+            self.assertTrue(drive.is_dir() and old.is_dir())
+            size = sum(f.stat().st_size for f in bundle.rglob("*") if f.is_file())
+            self.assertTrue(rm.is_received(bundle))
+            self.assertEqual(rm.remove_received(bundle), size)
+            self.assertFalse(waiting.exists(), "the empty Received folder goes too")
+            self.assertEqual(rm.received_bundles(), [])
+
     def test_moved_not_copied_then_the_received_folder_goes(self):
         old, bundle = self.received()
         new = self.tmp / "new"

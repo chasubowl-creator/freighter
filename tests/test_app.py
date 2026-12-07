@@ -267,6 +267,11 @@ class Server(unittest.TestCase):
         self.assertEqual(send(since="soon"), 400)
         params, problem = app.clean_params("send", {"to": " 10.0.0.2:47400 ", "code": "k7qm-4xpa"})
         self.assertEqual((params["to"], params["code"], problem), ("10.0.0.2:47400", "K7QM4XPA", None))
+        delete = lambda b: self.request("POST", "/api/jobs", {"kind": "received_cleanup", "bundle": b})[0]
+        self.tmp.joinpath("Freighter-Old").mkdir()
+        for b in (None, str(self.tmp), str(self.tmp / "Freighter-Old")):   # only what arrived over Wi-Fi
+            self.assertEqual(delete(b), 400)
+        self.assertTrue(self.tmp.joinpath("Freighter-Old").is_dir())
 
     def test_the_new_computer_is_looked_for_only_when_asked(self):
         found = [{"address": "10.0.0.2", "port": 47321, "name": "Studio", "os": "windows", "version": "0.9.0"}]

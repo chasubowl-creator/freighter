@@ -495,6 +495,11 @@ def clean_job_params(kind, body):
         if not isinstance(f, str) or not rm.is_rehearsal(typed_folder(f)):
             return None, "That isn't a Freighter rehearsal folder."
         return {"folder": str(typed_folder(f).resolve())}, None
+    if kind == "received_cleanup":
+        b = body.get("bundle")
+        if not isinstance(b, str) or not rm.is_received(typed_folder(b)):
+            return None, "That isn't a bundle that arrived over Wi-Fi."
+        return {"bundle": str(typed_folder(b).resolve())}, None
     if kind == "undo":
         host = body.get("host")
         if host is not None and (not isinstance(host, str) or "/" in host or "\\" in host or host in (".", "..")):
@@ -572,6 +577,11 @@ def job_rehearse_cleanup(job):
     return {"freed": rm.remove_rehearsal(folder), "folder": folder}
 
 
+def job_received_cleanup(job):
+    """Delete a bundle that arrived over Wi-Fi without unpacking it (issue #51)."""
+    return {"freed": rm.remove_received(job.params["bundle"])}
+
+
 def leftover_rehearsals():
     """Rehearsals whose files are still on disk: the usual place, and wherever the last one in this session went."""
     found = []
@@ -613,7 +623,8 @@ def job_selftest(job):
 JOBS = {"selftest": job_selftest, "move_list": job_move_list, "plugins": job_plugins, "pack": job_pack, "unpack": job_unpack,
         "send": job_send, "receive": job_receive,
         "readiness": job_readiness, "repair": job_repair, "undo": job_undo,
-        "rehearse": job_rehearse, "rehearse_cleanup": job_rehearse_cleanup, "verify": job_verify,
+        "rehearse": job_rehearse, "rehearse_cleanup": job_rehearse_cleanup,
+        "received_cleanup": job_received_cleanup, "verify": job_verify,
         "health": job_health,
         "crate_preview": job_crate_preview, "crate_build": job_crate_build, "crate_undo": job_crate_undo}
 
