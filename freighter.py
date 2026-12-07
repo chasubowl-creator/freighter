@@ -2175,9 +2175,10 @@ def _sync_send(ch, errors, label, skipped):
         raise net.NetError(ack.get("message") or "The new computer stopped the move.")
 
 
-def send_bundle(ch, plan, host):
+def send_bundle(ch, plan, host, reports):
     """Send a prepared plan (prepare_pack) over an open channel; returns the new computer's welcome and the
-    files that couldn't be sent."""
+    files that couldn't be sent. reports: the folder holding manifest-report/, made before connecting (the
+    plugin scan can be slow, and the new computer stops waiting after net.TIMEOUT seconds of silence)."""
     ch.send_msg("hello", protocol=net.PROTOCOL, version=__version__, host=host, os=THIS_OS)
     hi = ch.recv_msg(expect=("welcome",))
     cross = hi.get("os") != THIS_OS
@@ -2186,17 +2187,14 @@ def send_bundle(ch, plan, host):
              for it in plan["items"]]
     plan = dict(plan, items=items)
     total, nfiles = sum(it["bytes"] for it in items), sum(len(it["_files"]) for it in items)
-    print("Saving the plugin list...", flush=True)
-    with tempfile.TemporaryDirectory() as tmp:
-        rs.run_scan(Path(tmp) / "manifest-report", quick=True, safety=False)
-        ch.send_msg("manifest", manifest=pack_manifest(plan, host), bytes=total, files=nfiles)
-        ch.recv_msg(expect=("ready",))   # or the new computer's reason it can't (no space, newer bundle...)
-        for name in EXTRA_FILES:
-            src = Path(tmp) / ("manifest-report/plugins.csv" if name == "plugins.csv" else name)
-            if src.is_file():
-                size = src.stat().st_size
-                ch.send_msg("extra", name=name, size=size)
-                ch.send_file(str(src), size)
+    ch.send_msg("manifest", manifest=pack_manifest(plan, host), bytes=total, files=nfiles)
+    ch.recv_msg(expect=("ready",))   # or the new computer's reason it can't (no space, newer bundle...)
+    for name in EXTRA_FILES:
+        src = Path(reports) / ("manifest-report/plugins.csv" if name == "plugins.csv" else name)
+        if src.is_file():
+            size = src.stat().st_size
+            ch.send_msg("extra", name=name, size=size)
+            ch.send_file(str(src), size)
     print(f"Sending {rs.human_size(total)} to {hi.get('name') or 'the new computer'}...", flush=True)
     prog = Progress(total, "Sending", nfiles)
     prog.add(0, files=0)
@@ -2296,18 +2294,21 @@ def cmd_send(args):
     plan = prepare_pack(args, False, verb="send")
     address, port, name = pick_receiver(getattr(args, "to", None), getattr(args, "ask", None))
     code = getattr(args, "code", None) or input(f"Type the code shown on {name}: ")
-    print(f"Connecting to {name}...", flush=True)
     host = rs.host_name()
-    try:
-        ch = net.connect(address, code, port)
-    except net.NetError as e:
-        sys.exit(str(e))
-    try:
-        hi, errors, sent = send_bundle(ch, plan, host)
-    except net.NetError as e:
-        sys.exit(str(e))
-    finally:
-        ch.close()
+    with tempfile.TemporaryDirectory() as reports:
+        print("Saving the plugin list...", flush=True)
+        rs.run_scan(Path(reports) / "manifest-report", quick=True, safety=False)
+        print(f"Connecting to {name}...", flush=True)
+        try:
+            ch = net.connect(address, code, port)
+        except net.NetError as e:
+            sys.exit(str(e))
+        try:
+            hi, errors, sent = send_bundle(ch, plan, host, reports)
+        except net.NetError as e:
+            sys.exit(str(e))
+        finally:
+            ch.close()
     other_os = [it for it in sent["items"] if it.get("plugin_files") and not it["files"]]
     print(f"\nSent to {hi.get('name') or name}. Everything arrived and was checked.")
     say_missing(plan["missing"], "already-missing.txt")

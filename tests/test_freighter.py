@@ -1888,6 +1888,20 @@ class NetworkMove(TempDirCase):
         self.assertIn("Not enough space", str(got["error"].code))
         self.assertFalse(list((self.tmp / "received").rglob("*.wav")))
 
+    def test_the_plugin_list_is_made_before_connecting(self):
+        """A slow plugin scan mustn't leave the new computer waiting on a silent connection (it gives up after
+        net.TIMEOUT seconds)."""
+        old = self.build_old_computer()
+        t, got = self.start_receiver(self.tmp / "received")
+        order, scan, connect = [], rm.rs.run_scan, net.connect
+        with mock.patch.object(rm.rs, "run_scan", lambda *a, **k: (order.append("scan"), scan(*a, **k))[1]), \
+                mock.patch.object(net, "connect", lambda *a, **k: (order.append("connect"), connect(*a, **k))[1]):
+            self.assertEqual(self.send(old, got), 0)
+        with quiet():
+            t.join(30)
+        self.assertEqual(order, ["scan", "connect"])
+        self.assertTrue((got["bundle"] / "plugins.csv").is_file())
+
 
 @unittest.skipUnless(net.available() is None, "Wi-Fi moves need Python 3.13 or newer")
 class WifiSelfCheck(unittest.TestCase):
@@ -1919,6 +1933,7 @@ class MoveMode(NetworkMove):
     test_a_hostile_sender_cant_write_outside_and_damage_is_never_recorded = None
     test_a_bad_manifest_is_refused_with_a_reason = None
     test_not_enough_space_is_refused_before_anything_is_sent = None
+    test_the_plugin_list_is_made_before_connecting = None
 
     def test_a_received_bundle_can_be_deleted_without_unpacking(self):
         old, new = self.build_old_computer(), self.tmp / "new"
